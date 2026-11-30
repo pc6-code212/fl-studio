@@ -29,6 +29,11 @@ import {
   togglePanelMaximizedState
 } from './panel-stack';
 import { PanelRect, ResizeEdge, resizePanelRect } from './panel-resize';
+import {
+  firstPluginFile,
+  isPluginNode,
+  pluginDisplayName
+} from './plugin';
 
 const PANEL_MIN_SIZE: Record<PanelId, { width: number; height: number }> = {
   channelRack: { width: 460, height: 150 },
@@ -140,6 +145,7 @@ export class StudioStore implements OnDestroy {
   readonly libraryLoading = signal(false);
   readonly libraryError = signal('');
   readonly openMessage = signal('');
+  readonly activePlugin = signal<LibraryNode | null>(null);
 
   readonly panels = signal<PanelStates>({
     channelRack: {
@@ -426,7 +432,12 @@ export class StudioStore implements OnDestroy {
     this.pressedNotes.set(this.resolveHeldNotes());
     const channel = this.selected();
     if (channel) {
-      this.engine.playChannelNote(channel.name, channel.volume, label);
+      this.engine.playChannelNote(
+        channel.name,
+        channel.volume,
+        label,
+        channel.kind
+      );
     }
   }
 
@@ -436,7 +447,12 @@ export class StudioStore implements OnDestroy {
     );
     const channel = this.selected();
     if (channel) {
-      this.engine.playChannelNote(channel.name, channel.volume, label);
+      this.engine.playChannelNote(
+        channel.name,
+        channel.volume,
+        label,
+        channel.kind
+      );
     }
   }
 
@@ -920,6 +936,68 @@ export class StudioStore implements OnDestroy {
     }
   }
 
+  /** Open a plugin in the floating plugin window (webview editor). */
+  openPluginWindow(node: LibraryNode): void {
+    if (!isPluginNode(node)) {
+      return;
+    }
+    this.activePlugin.set(node);
+  }
+
+  closePluginWindow(): void {
+    this.activePlugin.set(null);
+  }
+
+  /** Audition a plugin with its own family timbre. */
+  previewPlugin(node: LibraryNode): void {
+    this.engine.playChannelNote(
+      pluginDisplayName(node),
+      78,
+      'C5',
+      'plugin'
+    );
+  }
+
+  /** Add a plugin from the browser to the channel rack. */
+  addPluginToRack(node: LibraryNode): void {
+    const pattern = this.activePattern();
+    if (!pattern || !isPluginNode(node)) {
+      return;
+    }
+    const id = pattern.channels.reduce(
+      (max, channel) => Math.max(max, channel.id),
+      -1
+    ) + 1;
+    const color =
+      this.playlistPalette[pattern.channels.length % this.playlistPalette.length];
+    const notes = this.createChannelNotes([]);
+    const pluginFile = firstPluginFile(node);
+    const channel: Channel = {
+      id,
+      name: pluginDisplayName(node),
+      color,
+      steps: this.syncSteps(notes),
+      notes,
+      volume: 78,
+      pan: 50,
+      mixerChannel: (id % 99) + 1,
+      muted: false,
+      solo: false,
+      kind: 'plugin',
+      pluginPath: pluginFile?.path ?? node.path
+    };
+    this.patterns.update(list =>
+      list.map(item =>
+        item.id === pattern.id
+          ? { ...item, channels: [...item.channels, channel] }
+          : item
+      )
+    );
+    this.selectedChannel.set(pattern.channels.length);
+    this.openPanel('channelRack');
+    this.engine.playChannelNote(channel.name, channel.volume, 'C5', 'plugin');
+  }
+
   private resolveClipChannel(clip: PlaylistClip): Channel | undefined {
     const pattern = this.patterns()[clip.pattern - 1];
     if (!pattern) {
@@ -1041,7 +1119,12 @@ export class StudioStore implements OnDestroy {
   }
 
   private playChannelNote(channel: Channel, label: string): void {
-    this.engine.playChannelNote(channel.name, channel.volume, label);
+    this.engine.playChannelNote(
+      channel.name,
+      channel.volume,
+      label,
+      channel.kind
+    );
   }
 
   private createPlaylistTracks(): PlaylistTrack[] {

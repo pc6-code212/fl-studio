@@ -2,13 +2,13 @@
 title FL Studio Angular + Flask
 
 :: Start Flask backend - keeps window open
-start "FL Studio Backend" cmd /k "cd /d C:\Apps\dev\fl studio\backend && venv\Scripts\activate && python app.py"
+start "FL Studio Backend" cmd /k "cd /d C:\Apps\protect\dev\fl studio\backend && venv\Scripts\activate && python app.py"
 
 :: Wait for backend to initialize
 timeout /t 3 /nobreak >nul
 
 :: Start Angular frontend - keeps window open
-start "FL Studio Frontend" cmd /k "cd /d C:\Apps\dev\fl studio\frontend && ng serve"
+start "FL Studio Frontend" cmd /k "cd /d C:\Apps\protect\dev\fl studio\frontend && ng serve"
 
 :: Show instructions and exit
 echo.

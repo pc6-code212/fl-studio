@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { LibraryNode } from '../models/studio.model.ts';
+import {
+  firstPluginFile,
+  isPluginFile,
+  isPluginNode,
+  pluginDisplayName,
+  pluginFamily
+} from './plugin.ts';
+
+function file(name: string, path = name): LibraryNode {
+  return { name, path, type: 'file' };
+}
+
+function folder(name: string, children: LibraryNode[] = []): LibraryNode {
+  return { name, path: name, type: 'folder', children };
+}
+
+test('plugin binaries are recognised by extension', () => {
+  assert.equal(isPluginFile(file('Lead.dll')), true);
+  assert.equal(isPluginFile(file('Synth.vst3')), true);
+  assert.equal(isPluginFile(file('Legacy.so')), true);
+  assert.equal(isPluginFile(file('kick.wav')), false);
+  assert.equal(isPluginFile(folder('Bundle', [file('Lead.dll')])), false);
+});
+
+test('a folder is a plugin when it bundles a binary', () => {
+  const bundle = folder('DSK Guitars', [
+    folder('win64', [file('DSK Guitars.dll')])
+  ]);
+  assert.equal(isPluginNode(bundle), true);
+  assert.equal(isPluginNode(folder('Samples', [file('kick.wav')])), false);
+  assert.equal(isPluginNode(file('Kick.wav')), false);
+});
+
+test('display names drop the extension and win64 suffix', () => {
+  assert.equal(pluginDisplayName(file('OTT_x64.dll')), 'OTT');
+  assert.equal(
+    pluginDisplayName(file('DSK Saxophones - win64.dll')),
+    'DSK Saxophones'
+  );
+  assert.equal(
+    pluginDisplayName(folder('DSK Guitars Acoustic')),
+    'DSK Guitars Acoustic'
+  );
+});
+
+test('plugin families keep their own timbre', () => {
+  assert.equal(pluginFamily(file('DSK Guitars Acoustic.dll')), 'guitar');
+  assert.equal(pluginFamily(file('DSK Saxophones - win64.dll')), 'sax');
+  assert.equal(pluginFamily(file('Brass Section.vst3')), 'sax');
+  assert.equal(pluginFamily(file('OTT.dll')), 'synth');
+});
+
+test('firstPluginFile finds the nested binary of a bundle', () => {
+  const dll = file('DSK Guitars.dll', 'DSK/win64/DSK Guitars.dll');
+  const bundle = folder('DSK', [folder('win64', [dll])]);
+  assert.deepEqual(firstPluginFile(bundle), dll);
+  assert.equal(firstPluginFile(file('kick.wav')), undefined);
+  assert.equal(firstPluginFile(folder('empty')), undefined);
+});

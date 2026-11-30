@@ -1,0 +1,44 @@
+@if (node()) {
+  <div class="plugin-backdrop" (click)="close.emit()"></div>
+  <div class="plugin-window" [class]="'family-' + family()">
+    <div class="plugin-titlebar">
+      <span class="plugin-led"></span>
+      <div class="plugin-titles">
+        <h2>{{ name() }}</h2>
+        <span class="plugin-sub">{{ familyLabel() }} &middot; VST webview</span>
+      </div>
+      <button class="plugin-close" title="Close" (click)="close.emit()">&#10005;</button>
+    </div>
+
+    <div class="plugin-screen">
+      <div class="scope">
+        @for (bar of pads; track bar; let i = $index) {
+          <span class="scope-bar" [style.height.%]="18 + ((i * 37) % 70)"></span>
+        }
+      </div>
+
+      <div class="knob-bank">
+        @for (value of knobs; track $index) {
+          <div class="plugin-knob">
+            <div class="dial" [style.transform]="'rotate(' + (-135 + value * 2.7) + 'deg)'"></div>
+            <span class="knob-label">K{{ $index + 1 }}</span>
+          </div>
+        }
+      </div>
+
+      <div class="key-bed">
+        @for (key of pads; track key; let i = $index) {
+          <span class="plugin-key" [class.black]="key.includes('#')">{{ key }}</span>
+        }
+      </div>
+    </div>
+
+    <div class="plugin-footer">
+      <span class="plugin-path" [title]="path()">{{ path() }}</span>
+      <div class="plugin-actions">
+        <button class="plugin-btn" title="Preview C5" (click)="onPreview()">&#9654; Audition</button>
+        <button class="plugin-btn primary" title="Add as a channel" (click)="onAdd()">+ Add to Channel Rack</button>
+      </div>
+    </div>
+  </div>
+}

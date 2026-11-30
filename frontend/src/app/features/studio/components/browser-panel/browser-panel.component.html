@@ -71,10 +71,19 @@
           @for (item of flatten(folderNodes('instruments')); track item.node.path) {
             <li
               [class.file]="item.node.type === 'file'"
+              [class.plugin]="isPlugin(item.node)"
               [style.padding-left.px]="6 + item.depth * 14"
-              [title]="item.node.path">
+              [title]="item.node.path"
+              (click)="onPluginClick(item.node)"
+              (dblclick)="onPluginAdd(item.node)">
               <span class="folder-icon">{{ item.node.type === 'folder' ? '&#9656;' : '&#9881;' }}</span>
               <span class="node-name">{{ item.node.name }}</span>
+              @if (isPlugin(item.node)) {
+                <button
+                  class="add-btn"
+                  title="Add to channel rack"
+                  (click)="onPluginAdd(item.node); $event.stopPropagation()">+</button>
+              }
             </li>
           }
           @if (!folderNodes('instruments').length) {
@@ -92,16 +101,29 @@
           @for (item of flatten(folderNodes('effects')); track item.node.path) {
             <li
               [class.file]="item.node.type === 'file'"
+              [class.plugin]="isPlugin(item.node)"
               [style.padding-left.px]="6 + item.depth * 14"
-              [title]="item.node.path">
+              [title]="item.node.path"
+              (click)="onPluginClick(item.node)"
+              (dblclick)="onPluginAdd(item.node)">
               <span class="folder-icon">{{ item.node.type === 'folder' ? '&#9656;' : '&#9881;' }}</span>
               <span class="node-name">{{ item.node.name }}</span>
+              @if (isPlugin(item.node)) {
+                <button
+                  class="add-btn"
+                  title="Add to channel rack"
+                  (click)="onPluginAdd(item.node); $event.stopPropagation()">+</button>
+              }
             </li>
           }
           @if (!folderNodes('effects').length) {
             <li class="empty">(empty) - drop VST .dll files here</li>
           }
         </ul>
+      </div>
+
+      <div class="library-path">
+        Click to open in the webview &middot; double-click or + to add to the Channel Rack
       </div>
 
       @if (openMessage()) {

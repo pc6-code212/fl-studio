@@ -51,13 +51,23 @@ export class AudioEngineService implements OnDestroy {
     }
   }
 
-  playChannelNote(name: VoiceName, volume: number, label: string): void {
+  playChannelNote(
+    name: VoiceName,
+    volume: number,
+    label: string,
+    kind?: 'synth' | 'plugin'
+  ): void {
     const ctx = this.ensureAudio();
     const t = ctx.currentTime + 0.005;
     const vol = Math.pow(volume / 100, 1.4);
     const voice = name.toLowerCase();
     const freq = noteToFrequency(label);
     const ratio = freq / noteToFrequency('C5');
+
+    if (kind === 'plugin') {
+      this.playPluginVoice(ctx, t, vol, freq, voice);
+      return;
+    }
 
     if (voice.includes('kick')) {
       this.playKick(ctx, t, vol, ratio);
@@ -76,6 +86,135 @@ export class AudioEngineService implements OnDestroy {
     } else {
       this.playLead(ctx, t, vol, freq);
     }
+  }
+
+  /**
+   * VST binaries cannot run in the browser, so plugin channels are voiced by
+   * their plugin family. Each family keeps its own timbre instead of falling
+   * back to the generic synth lead.
+   */
+  private playPluginVoice(
+    ctx: AudioContext,
+    t: number,
+    vol: number,
+    freq: number,
+    voice: string
+  ): void {
+    if (voice.includes('guitar')) {
+      this.playGuitar(ctx, t, vol, freq);
+    } else if (
+      voice.includes('sax') ||
+      voice.includes('horn') ||
+      voice.includes('brass') ||
+      voice.includes('trumpet')
+    ) {
+      this.playSax(ctx, t, vol, freq);
+    } else {
+      this.playPluginSynth(ctx, t, vol, freq);
+    }
+  }
+
+  private playGuitar(
+    ctx: AudioContext,
+    t: number,
+    vol: number,
+    freq: number
+  ): void {
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    filter.type = 'lowpass';
+    filter.Q.value = 1.4;
+    filter.frequency.setValueAtTime(Math.max(2400, freq * 8), t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(500, freq * 2), t + 0.5);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol * 0.5, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
+    filter.connect(gain).connect(this.masterNode!);
+    [-5, 5].forEach(detune => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = freq;
+      osc.detune.value = detune;
+      osc.connect(filter);
+      osc.start(t);
+      osc.stop(t + 1);
+    });
+    const pick = ctx.createBufferSource();
+    pick.buffer = this.getNoise(ctx);
+    const pickGain = ctx.createGain();
+    pickGain.gain.setValueAtTime(vol * 0.35, t);
+    pickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    pick.connect(pickGain).connect(filter);
+    pick.start(t);
+    pick.stop(t + 0.06);
+  }
+
+  private playSax(
+    ctx: AudioContext,
+    t: number,
+    vol: number,
+    freq: number
+  ): void {
+    const osc = ctx.createOscillator();
+    const body = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    body.type = 'square';
+    osc.frequency.value = freq;
+    body.frequency.value = freq;
+    body.detune.value = 4;
+    lfo.type = 'sine';
+    lfo.frequency.value = 5.5;
+    lfoGain.gain.value = 7;
+    filter.type = 'bandpass';
+    filter.frequency.value = freq * 2.2;
+    filter.Q.value = 1.6;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol * 0.4, t + 0.04);
+    gain.gain.setTargetAtTime(vol * 0.28, t + 0.1, 0.15);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.detune);
+    lfoGain.connect(body.detune);
+    osc.connect(filter);
+    body.connect(filter);
+    filter.connect(gain).connect(this.masterNode!);
+    lfo.start(t);
+    osc.start(t);
+    body.start(t);
+    lfo.stop(t + 0.8);
+    osc.stop(t + 0.8);
+    body.stop(t + 0.8);
+  }
+
+  private playPluginSynth(
+    ctx: AudioContext,
+    t: number,
+    vol: number,
+    freq: number
+  ): void {
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    filter.type = 'lowpass';
+    filter.Q.value = 2.2;
+    filter.frequency.setValueAtTime(Math.max(1800, freq * 6), t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(700, freq * 2.5), t + 0.4);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol * 0.32, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
+    filter.connect(gain).connect(this.masterNode!);
+    [0, 7].forEach(detune => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = freq;
+      osc.detune.value = detune;
+      osc.connect(filter);
+      osc.start(t);
+      osc.stop(t + 0.7);
+    });
   }
 
   playPianoNote(label: string): void {

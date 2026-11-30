@@ -136,7 +136,9 @@
     (tabChange)="store.setBrowserTab($event)"
     (reload)="store.loadLibrary()"
     (openFolder)="store.openFolder($any($event))"
-    (previewFile)="store.previewFile($event)" />
+    (previewFile)="store.previewFile($event)"
+    (openPlugin)="store.openPluginWindow($event)"
+    (addPlugin)="store.addPluginToRack($event)" />
 
   <app-max-section
     [channelRackTemplate]="channelRackPanel"
@@ -172,6 +174,14 @@
     </div>
   }
 </main>
+
+@if (store.activePlugin(); as plugin) {
+  <app-plugin-window
+    [node]="plugin"
+    (add)="store.addPluginToRack($event)"
+    (preview)="store.previewPlugin($event)"
+    (close)="store.closePluginWindow()" />
+}
 
 <app-status-bar
   [patternNumber]="store.patternNumber()"

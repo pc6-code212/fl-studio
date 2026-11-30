@@ -9,6 +9,8 @@ export interface Channel {
   mixerChannel: number;
   muted: boolean;
   solo: boolean;
+  kind?: 'synth' | 'plugin';
+  pluginPath?: string;
 }
 
 export interface PianoRow {

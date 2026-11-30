@@ -112,6 +112,18 @@
   text-overflow: ellipsis;
 }
 
+.plugin-tag {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border-radius: 2px;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: #1a1a1a;
+  background: var(--accent);
+}
+
 .led {
   width: 6px;
   height: 6px;

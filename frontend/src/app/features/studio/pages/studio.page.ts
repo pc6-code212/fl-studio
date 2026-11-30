@@ -13,6 +13,7 @@ import { MaxSectionComponent } from '@features/studio/components/max-section/max
 import { MixerPanelComponent } from '@features/studio/components/mixer-panel/mixer-panel.component';
 import { PianoRollComponent } from '@features/studio/components/piano-roll/piano-roll.component';
 import { PlaylistComponent } from '@features/studio/components/playlist/playlist.component';
+import { PluginWindowComponent } from '@features/studio/components/plugin-window/plugin-window.component';
 import { StatusBarComponent } from '@features/studio/components/status-bar/status-bar.component';
 import { ToolbarComponent } from '@features/studio/components/toolbar/toolbar.component';
 import { PanelId } from '@features/studio/models/studio.model';
@@ -30,6 +31,7 @@ import { StudioStore } from '@features/studio/services/studio.store';
     PianoRollComponent,
     PlaylistComponent,
     MixerPanelComponent,
+    PluginWindowComponent,
     StatusBarComponent,
     NgTemplateOutlet
   ],

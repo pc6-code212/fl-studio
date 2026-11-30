@@ -7,6 +7,11 @@ import {
   LibraryResponse
 } from '@features/studio/models/studio.model';
 import { formatSize } from '@shared/utils/format';
+import {
+  isPluginFile,
+  isPluginNode,
+  pluginDisplayName
+} from '../../services/plugin';
 
 @Component({
   selector: 'app-browser-panel',
@@ -27,6 +32,8 @@ export class BrowserPanelComponent {
   readonly reload = output<void>();
   readonly openFolder = output<string>();
   readonly previewFile = output<LibraryNode>();
+  readonly openPlugin = output<LibraryNode>();
+  readonly addPlugin = output<LibraryNode>();
 
   folderNodes(name: 'samples' | 'effects' | 'instruments'): LibraryNode[] {
     return this.library()?.folders?.[name] ?? [];
@@ -44,8 +51,33 @@ export class BrowserPanelComponent {
   }
 
   onNodeClick(node: LibraryNode): void {
-    if (node.type === 'file') {
-      this.previewFile.emit(node);
+    if (node.type !== 'file') {
+      return;
+    }
+    if (isPluginFile(node)) {
+      this.openPlugin.emit(node);
+      return;
+    }
+    this.previewFile.emit(node);
+  }
+
+  isPlugin(node: LibraryNode): boolean {
+    return isPluginNode(node);
+  }
+
+  pluginName(node: LibraryNode): string {
+    return pluginDisplayName(node);
+  }
+
+  onPluginClick(node: LibraryNode): void {
+    if (isPluginNode(node)) {
+      this.openPlugin.emit(node);
+    }
+  }
+
+  onPluginAdd(node: LibraryNode): void {
+    if (isPluginNode(node)) {
+      this.addPlugin.emit(node);
     }
   }
 

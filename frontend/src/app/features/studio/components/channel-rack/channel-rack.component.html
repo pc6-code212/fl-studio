@@ -71,6 +71,9 @@
           (dblclick)="openPianoRoll.emit(i)">
           <span class="led" [style.background]="ch.color"></span>
           <span class="ch-label">{{ ch.name }}</span>
+          @if (ch.kind === 'plugin') {
+            <span class="plugin-tag" [title]="ch.pluginPath || 'Plugin channel'">VST</span>
+          }
         </button>
 
         <button
