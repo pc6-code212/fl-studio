@@ -31,10 +31,17 @@ import ctypes.wintypes as wt
 import io
 import json
 import os
+import socket
+import struct
+import subprocess
 import sys
 import threading
 import time
+import zlib
 
+import vst_host
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault('OMP_NUM_THREADS', '1')
 
 FRAME_AUDIO = 0x01
@@ -49,6 +56,7 @@ JPEG_QUALITY = 78
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
+kernel32 = ctypes.windll.kernel32
 
 user32.GetWindowDC.restype = ctypes.c_void_p
 user32.GetWindowDC.argtypes = [ctypes.c_void_p]
@@ -89,8 +97,117 @@ WM_LBUTTONUP = 0x0202
 WM_MOUSEWHEEL = 0x020A
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
+WM_CLOSE = 0x0010
+WM_QUIT = 0x0012
 MK_LBUTTON = 0x0001
 MK_RBUTTON = 0x0002
+
+WS_OVERLAPPEDWINDOW = 0x00CF0000
+SW_SHOW = 5
+CW_USEDEFAULT = -2147483648
+
+msg_buffer = wt.MSG()
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ('style', wt.UINT),
+        ('lpfnWndProc', ctypes.c_void_p),
+        ('cbClsExtra', ctypes.c_int),
+        ('cbWndExtra', ctypes.c_int),
+        ('hInstance', wt.HINSTANCE),
+        ('hIcon', wt.HICON),
+        ('hCursor', wt.HANDLE),
+        ('hbrBackground', wt.HBRUSH),
+        ('lpszMenuName', wt.LPCWSTR),
+        ('lpszClassName', wt.LPCWSTR),
+    ]
+
+
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.CreateWindowExW.restype = wt.HWND
+user32.CreateWindowExW.argtypes = [
+    wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID,
+]
+user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+user32.RegisterClassW.restype = wt.ATOM
+user32.AdjustWindowRectEx.argtypes = [
+    ctypes.POINTER(wt.RECT), wt.DWORD, wt.BOOL, wt.DWORD,
+]
+kernel32.GetModuleHandleW.restype = wt.HINSTANCE
+kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+user32.PeekMessageW.argtypes = [
+    ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT,
+]
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.DispatchMessageW.restype = ctypes.c_ssize_t
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.PostQuitMessage.argtypes = [ctypes.c_int]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.BringWindowToTop.argtypes = [wt.HWND]
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+
+
+@WNDPROC
+def _host_wnd_proc(hwnd, message, wparam, lparam):
+    if message == WM_CLOSE:
+        user32.DestroyWindow(hwnd)
+        user32.PostQuitMessage(0)
+        return 0
+    return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+
+_host_class_registered = False
+
+
+def create_host_window(title, width, height):
+    """Create the native parent window a 32-bit plugin editor draws into."""
+    global _host_class_registered
+    instance = kernel32.GetModuleHandleW(None)
+    class_name = 'CodebuffVstHost'
+    if not _host_class_registered:
+        wc = WNDCLASSW()
+        wc.style = 0
+        wc.lpfnWndProc = ctypes.cast(_host_wnd_proc, ctypes.c_void_p)
+        wc.hInstance = instance
+        wc.hCursor = None
+        wc.hbrBackground = wt.HBRUSH(6)  # COLOR_WINDOW + 1
+        wc.lpszClassName = class_name
+        if not user32.RegisterClassW(ctypes.byref(wc)):
+            raise RuntimeError('could not register the plugin host window class')
+        _host_class_registered = True
+
+    rect = wt.RECT(0, 0, int(width), int(height))
+    user32.AdjustWindowRectEx(ctypes.byref(rect), WS_OVERLAPPEDWINDOW, False, 0)
+    outer_w = rect.right - rect.left
+    outer_h = rect.bottom - rect.top
+    hwnd = user32.CreateWindowExW(
+        0, class_name, title, WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, outer_w, outer_h,
+        None, None, instance, None,
+    )
+    if not hwnd:
+        raise RuntimeError('could not create the plugin host window')
+    client = client_rect(hwnd)
+    return hwnd, client
+
+
+def show_window(hwnd):
+    user32.ShowWindow(hwnd, SW_SHOW)
+    user32.BringWindowToTop(hwnd)
+    user32.SetForegroundWindow(hwnd)
+
+
+def client_rect(hwnd):
+    rect = wt.RECT()
+    if user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        return rect.right - rect.left, rect.bottom - rect.top
+    return 0, 0
 
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -138,10 +255,8 @@ def _find_editor_window():
     return None, None
 
 
-def _capture_client_jpeg(hwnd):
-    """Grab the plugin's client area and return (jpeg_bytes, width, height)."""
-    from PIL import Image
-
+def capture_client_bgra(hwnd):
+    """Grab the window's client area as raw BGRA plus its size."""
     win_rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(win_rect))
     win_w = win_rect.right - win_rect.left
@@ -179,17 +294,73 @@ def _capture_client_jpeg(hwnd):
     gdi32.GetDIBits(mem_dc, bitmap, 0, win_h, buffer, ctypes.byref(header), 0)
 
     try:
-        image = Image.frombuffer(
-            'RGBA', (win_w, win_h), buffer.raw, 'raw', 'BGRA', 0, 1
-        ).convert('RGB')
-        image = image.crop((off_x, off_y, off_x + client_w, off_y + client_h))
-        out = io.BytesIO()
-        image.save(out, 'JPEG', quality=JPEG_QUALITY)
-        return out.getvalue(), client_w, client_h
+        # Crop the title bar/border away; the plugin lives in the client area.
+        rows = []
+        width = client_w * 4
+        raw = buffer.raw
+        for row in range(off_y, off_y + client_h):
+            start = (row * win_w + off_x) * 4
+            rows.append(raw[start:start + width])
+        return b''.join(rows), client_w, client_h
     finally:
         gdi32.DeleteObject(bitmap)
         gdi32.DeleteDC(mem_dc)
         user32.ReleaseDC(hwnd, win_dc)
+
+
+def _capture_client_jpeg(hwnd):
+    """Grab the plugin's client area and return (jpeg_bytes, width, height)."""
+    from PIL import Image
+
+    result = capture_client_bgra(hwnd)
+    if not result:
+        return None
+    raw, client_w, client_h = result
+    image = Image.frombuffer(
+        'RGBA', (client_w, client_h), raw, 'raw', 'BGRA', 0, 1
+    ).convert('RGB')
+    out = io.BytesIO()
+    image.save(out, 'JPEG', quality=JPEG_QUALITY)
+    return out.getvalue(), client_w, client_h
+
+
+def forward_mouse(hwnd, size, command):
+    """Post a normalized mouse command to the editor window under a point."""
+    width, height = size
+    if width <= 0 or height <= 0:
+        return
+    nx = min(1.0, max(0.0, float(command.get('x', 0))))
+    ny = min(1.0, max(0.0, float(command.get('y', 0))))
+    local_x = int(nx * width)
+    local_y = int(ny * height)
+
+    screen = wt.POINT(local_x, local_y)
+    user32.ClientToScreen(hwnd, ctypes.byref(screen))
+    target = user32.WindowFromPoint(screen) or hwnd
+    pt = wt.POINT(screen.x, screen.y)
+    user32.ScreenToClient(target, ctypes.byref(pt))
+    lparam = (pt.y << 16) | (pt.x & 0xFFFF)
+    screen_lparam = ((screen.y & 0xFFFF) << 16) | (screen.x & 0xFFFF)
+
+    action = command.get('action')
+    if action == 'move':
+        user32.PostMessageW(target, WM_MOUSEMOVE, 0, lparam)
+    elif action == 'down':
+        button = command.get('button')
+        if button == 2:
+            user32.PostMessageW(target, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
+        else:
+            user32.PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+    elif action == 'up':
+        button = command.get('button')
+        if button == 2:
+            user32.PostMessageW(target, WM_RBUTTONUP, 0, lparam)
+        else:
+            user32.PostMessageW(target, WM_LBUTTONUP, 0, lparam)
+    elif action == 'wheel':
+        delta = int(command.get('delta', 0)) * 120
+        packed = ((delta & 0xFFFF) << 16)
+        user32.PostMessageW(target, WM_MOUSEWHEEL, packed, screen_lparam)
 
 
 def _pcm16_interleaved(audio):
@@ -208,6 +379,208 @@ def _pcm16_interleaved(audio):
         stereo = arr[:2]
     stereo = np.clip(stereo, -1.0, 1.0).T
     return (stereo * 32767.0).astype('<i2').tobytes()
+
+
+SIGNAL_AUDIO = 0x01
+SIGNAL_VIDEO = 0x02
+SIGNAL_JSON = 0x03
+SIGNAL_COMMAND = 0x10
+
+
+class BridgeSession:
+    """Talks to a 32-bit plugin host child process (`vst32_host.py`).
+
+    The 64-bit backend cannot load 32-bit DLLs, so the child owns the plugin,
+    its editor window and the audio loop; this side pumps the frames it sends
+    into the same WebSocket broadcast used by the native dawdreamer host.
+    """
+
+    def __init__(self, host, plugin_path, role):
+        self.host = host
+        self.plugin_path = plugin_path
+        self.role = role
+        self.proc = None
+        self.sock = None
+        self.running = False
+        self.ready = threading.Event()
+        self.error = None
+        self.log = []
+        self.send_lock = threading.Lock()
+        self.header_size = struct.calcsize('<BI')
+
+    def start(self):
+        exe = vst_host.ensure_python32()
+        if not exe:
+            raise RuntimeError(
+                '32-bit plugin support needs the 32-bit Python runtime, which '
+                'could not be provisioned (check the network connection)'
+            )
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        server.settimeout(1.0)
+        port = server.getsockname()[1]
+
+        flags = 0x08000000 if sys.platform.startswith('win') else 0  # CREATE_NO_WINDOW
+        self.proc = subprocess.Popen(
+            [
+                exe,
+                os.path.join(BASE_DIR, 'vst32_host.py'),
+                '--bridge',
+                '--plugin', self.plugin_path,
+                '--role', self.role,
+                '--port', str(port),
+            ],
+            cwd=BASE_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            creationflags=flags,
+        )
+        threading.Thread(target=self._log_reader, daemon=True).start()
+
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            try:
+                self.sock, _addr = server.accept()
+                break
+            except socket.timeout:
+                if self.proc.poll() is not None:
+                    break
+            except OSError:
+                break
+        server.close()
+        if not self.sock:
+            self.shutdown()
+            detail = next(
+                (line for line in reversed(self.log) if line.startswith('ERROR')),
+                None,
+            )
+            raise RuntimeError(detail or 'The 32-bit plugin host did not start')
+        self.running = True
+        threading.Thread(target=self._reader, daemon=True).start()
+
+        if not self.ready.wait(timeout=60):
+            self._fail('Timed out loading the 32-bit plugin')
+        if self.error:
+            self.shutdown()
+            raise RuntimeError(self.error)
+
+    def _fail(self, message):
+        self.error = message
+        self.ready.set()
+
+    def _log_reader(self):
+        try:
+            for raw in self.proc.stdout:
+                line = raw.rstrip('\r\n')
+                if line:
+                    self.log.append(line)
+                    del self.log[:-20]
+                    print(line, flush=True)
+        except Exception:
+            pass
+
+    def send_json(self, message):
+        if not self.sock or not self.running:
+            return
+        payload = json.dumps(message).encode('utf-8')
+        frame = struct.pack('<BI', SIGNAL_COMMAND, len(payload)) + payload
+        try:
+            with self.send_lock:
+                self.sock.sendall(frame)
+        except OSError:
+            self.running = False
+
+    def _reader(self):
+        buffer = bytearray()
+        try:
+            while self.running:
+                chunk = self.sock.recv(1 << 20)
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                while len(buffer) >= self.header_size:
+                    kind, length = struct.unpack_from('<BI', buffer)
+                    total = self.header_size + length
+                    if len(buffer) < total:
+                        break
+                    payload = bytes(buffer[self.header_size:total])
+                    del buffer[:total]
+                    if kind == SIGNAL_AUDIO:
+                        self.host._schedule('audio', payload)
+                    elif kind == SIGNAL_VIDEO:
+                        jpeg = self._decode_video(payload)
+                        if jpeg:
+                            self.host._schedule('video', jpeg)
+                    elif kind == SIGNAL_JSON:
+                        self._handle_message(json.loads(payload.decode('utf-8')))
+        except Exception as exc:
+            if self.running:
+                self._fail(f'32-bit host connection lost: {exc}')
+        finally:
+            self.running = False
+
+    def _decode_video(self, payload):
+        try:
+            from PIL import Image
+
+            width, height = struct.unpack('<II', payload[:8])
+            raw = zlib.decompress(payload[8:])
+            image = Image.frombuffer(
+                'RGBA', (width, height), raw, 'raw', 'BGRA', 0, 1
+            ).convert('RGB')
+            out = io.BytesIO()
+            image.save(out, 'JPEG', quality=JPEG_QUALITY)
+            return out.getvalue()
+        except Exception:
+            return None
+
+    def _handle_message(self, message):
+        kind = message.get('type')
+        if kind == 'info':
+            if isinstance(message.get('parameters'), list):
+                self.host.parameters = message['parameters']
+            size = message.get('size') or {}
+            if size.get('w') and size.get('h'):
+                self.host.client_size = (int(size['w']), int(size['h']))
+            self.ready.set()
+        elif kind == 'size':
+            self.host.client_size = (int(message.get('w', 0)), int(message.get('h', 0)))
+            self.host.send_json({
+                'type': 'size',
+                'w': self.host.client_size[0],
+                'h': self.host.client_size[1],
+            })
+        elif kind == 'error':
+            text = message.get('message', '32-bit plugin error')
+            if not self.ready.is_set():
+                self._fail(text)
+            else:
+                self.host.send_json({'type': 'error', 'message': text})
+
+    def wait(self):
+        while self.running:
+            if self.proc and self.proc.poll() is not None:
+                self.running = False
+                break
+            time.sleep(0.2)
+
+    def shutdown(self):
+        self.running = False
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
 
 
 class LiveHost:
@@ -230,6 +603,14 @@ class LiveHost:
         self.editor_hwnd = None
         self.client_size = (0, 0)
         self._last_size = None
+
+        self.mode = 'native'
+        self.bridge = None
+        if vst_host.plugin_arch(plugin_path) == 'x86':
+            self.mode = 'bridge'
+            self.parameters = []
+            self.bridge = BridgeSession(self, plugin_path, role)
+            return
 
         import dawdreamer as daw
 
@@ -337,6 +718,9 @@ class LiveHost:
         return self.client_size
 
     def handle_command(self, command):
+        if self.mode == 'bridge':
+            self.bridge.send_json(command)
+            return
         kind = command.get('type')
         if kind == 'note_on':
             note = int(command.get('note', 60)) & 0x7F
@@ -360,44 +744,9 @@ class LiveHost:
             self._forward_mouse(command)
 
     def _forward_mouse(self, command):
-        hwnd = self.editor_hwnd
-        if not hwnd:
+        if not self.editor_hwnd:
             return
-        width, height = self._client_size()
-        if width <= 0 or height <= 0:
-            return
-        nx = min(1.0, max(0.0, float(command.get('x', 0))))
-        ny = min(1.0, max(0.0, float(command.get('y', 0))))
-        local_x = int(nx * width)
-        local_y = int(ny * height)
-
-        screen = wt.POINT(local_x, local_y)
-        user32.ClientToScreen(hwnd, ctypes.byref(screen))
-        target = user32.WindowFromPoint(screen) or hwnd
-        pt = wt.POINT(screen.x, screen.y)
-        user32.ScreenToClient(target, ctypes.byref(pt))
-        lparam = (pt.y << 16) | (pt.x & 0xFFFF)
-        screen_lparam = ((screen.y & 0xFFFF) << 16) | (screen.x & 0xFFFF)
-
-        action = command.get('action')
-        if action == 'move':
-            user32.PostMessageW(target, WM_MOUSEMOVE, 0, lparam)
-        elif action == 'down':
-            button = command.get('button')
-            if button == 2:
-                user32.PostMessageW(target, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
-            else:
-                user32.PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-        elif action == 'up':
-            button = command.get('button')
-            if button == 2:
-                user32.PostMessageW(target, WM_RBUTTONUP, 0, lparam)
-            else:
-                user32.PostMessageW(target, WM_LBUTTONUP, 0, lparam)
-        elif action == 'wheel':
-            delta = int(command.get('delta', 0)) * 120
-            packed = ((delta & 0xFFFF) << 16)
-            user32.PostMessageW(target, WM_MOUSEWHEEL, packed, screen_lparam)
+        forward_mouse(self.editor_hwnd, self._client_size(), command)
 
     # -- websocket -----------------------------------------------------------
     async def _broadcast(self):
@@ -476,6 +825,8 @@ class LiveHost:
         if not self.server_ready.wait(timeout=10):
             print('ERROR: websocket server did not start', file=sys.stderr, flush=True)
             return 1
+        if self.mode == 'bridge':
+            return self.serve_bridge()
         threading.Thread(target=self.audio_loop, daemon=True).start()
         threading.Thread(target=self.capture_loop, daemon=True).start()
         threading.Thread(target=self.watchdog_loop, daemon=True).start()
@@ -487,6 +838,21 @@ class LiveHost:
             time.sleep(0.3)
         self.running = False
         time.sleep(0.2)
+        return 0
+
+    def serve_bridge(self):
+        try:
+            self.bridge.start()
+        except Exception as exc:
+            print(f'ERROR: {exc}', file=sys.stderr, flush=True)
+            self.bridge.shutdown()
+            return 3
+        threading.Thread(target=self.watchdog_loop, daemon=True).start()
+        print('READY', flush=True)
+        self.bridge.wait()
+        self.running = False
+        self.bridge.shutdown()
+        time.sleep(0.1)
         return 0
 
 

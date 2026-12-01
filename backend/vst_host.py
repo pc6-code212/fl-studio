@@ -23,6 +23,83 @@ _lock = threading.Lock()
 _cached_python = None
 _cached_available = None
 
+# 32-bit plugins are hosted by a separate 32-bit CPython (dawdreamer is 64-bit
+# only). The embeddable runtime is provisioned on first use.
+PYTHON32_VERSION = '3.13.5'
+PYTHON32_DIR = os.path.join(BASE_DIR, 'python32')
+_python32_lock = threading.Lock()
+
+
+def _configure_python32():
+    """Let the embedded (isolated) runtime import the backend's modules."""
+    try:
+        names = os.listdir(PYTHON32_DIR)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith('._pth'):
+            continue
+        path = os.path.join(PYTHON32_DIR, name)
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                content = handle.read()
+            if BASE_DIR not in content:
+                with open(path, 'a', encoding='utf-8') as handle:
+                    handle.write('\n' + BASE_DIR + '\n')
+        except OSError:
+            pass
+
+
+def python32():
+    """Path to the provisioned 32-bit interpreter, or ``None``."""
+    if not sys.platform.startswith('win'):
+        return None
+    exe = os.path.join(PYTHON32_DIR, 'python.exe')
+    if not os.path.isfile(exe):
+        return None
+    _configure_python32()
+    return exe
+
+
+def ensure_python32():
+    """Return the 32-bit interpreter, downloading the embeddable build if needed."""
+    exe = python32()
+    if exe:
+        return exe
+    if not sys.platform.startswith('win'):
+        return None
+    with _python32_lock:
+        exe = python32()
+        if exe:
+            return exe
+        import shutil
+        import tempfile
+        import urllib.request
+        import zipfile
+
+        url = (
+            f'https://www.python.org/ftp/python/{PYTHON32_VERSION}/'
+            f'python-{PYTHON32_VERSION}-embed-win32.zip'
+        )
+        fd, archive = tempfile.mkstemp(suffix='.zip')
+        os.close(fd)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                with open(archive, 'wb') as handle:
+                    shutil.copyfileobj(response, handle)
+            os.makedirs(PYTHON32_DIR, exist_ok=True)
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(PYTHON32_DIR)
+            _configure_python32()
+        except Exception:
+            return None
+        finally:
+            try:
+                os.remove(archive)
+            except OSError:
+                pass
+    return python32()
+
 
 class HostUnavailable(RuntimeError):
     """Raised when no VST host is installed on the machine."""
@@ -144,6 +221,39 @@ def _render_dawdreamer(plugin_path, note, duration, velocity, sample_rate):
     return audio, sample_rate
 
 
+def _render_x86(plugin_path, note, duration, velocity, sample_rate, cache_file):
+    """Render a 32-bit plugin note in the 32-bit host process."""
+    exe = ensure_python32()
+    if not exe:
+        raise HostUnavailable(
+            '32-bit plugin support needs the 32-bit Python runtime, which '
+            'could not be provisioned (check the network connection)'
+        )
+    result = subprocess.run(
+        [
+            exe,
+            os.path.join(BASE_DIR, 'vst32_host.py'),
+            '--render',
+            '--plugin', plugin_path,
+            '--note', str(int(note)),
+            '--velocity', str(int(velocity)),
+            '--duration', str(float(duration)),
+            '--sample-rate', str(int(sample_rate)),
+            '--out', cache_file,
+        ],
+        cwd=BASE_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=180,
+    )
+    if result.returncode != 0 or not os.path.isfile(cache_file):
+        detail = (result.stderr or result.stdout or '').strip().splitlines()
+        raise RuntimeError(
+            detail[-1] if detail else '32-bit plugin render failed'
+        )
+
+
 def _to_wav(audio, sample_rate):
     import numpy as np
 
@@ -171,7 +281,8 @@ def render_plugin_note(plugin_path, note, duration=1.0, velocity=100,
                        sample_rate=SAMPLE_RATE):
     """Render one note and return the cached WAV file path."""
     host = host_name()
-    if host is None:
+    is_x86 = plugin_arch(plugin_path) == 'x86'
+    if host is None and not is_x86:
         raise HostUnavailable(
             'No VST host installed. Run: pip install dawdreamer'
         )
@@ -182,6 +293,10 @@ def render_plugin_note(plugin_path, note, duration=1.0, velocity=100,
     os.makedirs(CACHE_DIR, exist_ok=True)
     cache_file = os.path.join(CACHE_DIR, key + '.wav')
     if os.path.exists(cache_file):
+        return cache_file
+
+    if plugin_arch(plugin_path) == 'x86':
+        _render_x86(plugin_path, note, duration, velocity, sample_rate, cache_file)
         return cache_file
 
     if host == 'dawdreamer':

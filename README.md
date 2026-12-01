@@ -43,15 +43,22 @@ browser, the backend now **opens the real plugin** in a dedicated host process
 
 Notes:
 
-- Only **64-bit** plugins load. The bundled `Dexed.vst3` (instrument) and
-  `OTT_x64.dll` (effect) work; the bundled DSK guitars are 32-bit and are
-  rejected with a clear message. DSK `.mse` files are sample data, not plugins,
-  and are never offered as plugin channels.
-- 32-bit / unsupported plugins fall back to the webview + offline render path.
+- **32-bit VST2 plugins** work too. Because the backend is 64-bit they are
+  hosted in a separate 32-bit process (`backend/vst32_host.py`) and bridged
+  back: real audio and the real editor are streamed exactly like 64-bit
+  plugins, and offline note rendering works as well. The 32-bit host needs a
+  32-bit CPython, which the backend downloads automatically into
+  `backend/python32/` on the first 32-bit plugin load (~10 MB, network
+  required once). 32-bit **VST3** plugins are not supported.
+- The bundled `Dexed.vst3` (64-bit instrument), `OTT_x64.dll` (64-bit effect)
+  and the DSK guitars (32-bit instruments) all load. DSK `.mse` files are
+  sample data, not plugins, and are never offered as plugin channels.
+- Unsupported plugins fall back to the webview + offline render path.
 - The native editor is rendered on the machine running the backend, so this
   works best when the backend runs on the same desktop you're using.
 - Audio/UI streaming needs `dawdreamer`, `numpy`, `pillow` and `websockets`
-  (see `backend/requirements.txt`).
+  (see `backend/requirements.txt`). The 32-bit host only uses the Python
+  standard library (`ctypes`), in the separate `backend/python32` runtime.
 
 Session endpoints: `POST /api/plugins/live`, `DELETE /api/plugins/live/<id>`.
 

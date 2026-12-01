@@ -24,6 +24,7 @@ node_modules/
 venv/
 venv313/
 venv*/
+python32/
 ENV/
 env/
 .env/

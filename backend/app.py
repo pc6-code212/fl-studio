@@ -145,7 +145,7 @@ def _prune_live_sessions():
 
 
 def _hostable_plugin(rel_path):
-    """Resolve a requested plugin and reject missing or 32-bit binaries.
+    """Resolve a requested plugin and reject binaries we cannot host.
 
     Returns ``(plugin_path, None)`` on success, otherwise ``(None, response)``.
     """
@@ -156,14 +156,18 @@ def _hostable_plugin(rel_path):
             'hint': 'Choose a .dll or .vst3 plugin from the browser.',
         }), 404)
     arch = vst_host.plugin_arch(plugin_path)
-    if arch == 'x86':
+    if arch == 'x86' and plugin_path.lower().endswith('.vst3'):
         return None, (jsonify({
-            'error': 'This plugin is 32-bit and cannot be hosted '
-                     '(the server only runs 64-bit VSTs).',
-            'hint': 'Add the 64-bit build of this plugin.',
+            'error': '32-bit VST3 plugins are not supported',
+            'hint': 'Add the 64-bit VST3 build, or use a 32-bit VST2 .dll.',
             'arch': arch,
         }), 422)
     return plugin_path, None
+
+
+def _host_ready(plugin_path):
+    """32-bit plugins do not need dawdreamer; everything else does."""
+    return vst_host.host_available() or vst_host.plugin_arch(plugin_path) == 'x86'
 
 
 def _launch_live_host(plugin_path, role):
@@ -224,7 +228,7 @@ def start_live_session():
     plugin_path, error = _hostable_plugin(rel_path)
     if error:
         return error
-    if not vst_host.host_available():
+    if not _host_ready(plugin_path):
         return jsonify({
             'error': 'No VST host installed on the server',
             'hint': 'Run the backend with the 3.13 venv (pip install dawdreamer)'
@@ -288,7 +292,7 @@ def render_plugin():
     plugin_path, error = _hostable_plugin(rel_path)
     if error:
         return error
-    if not vst_host.host_available():
+    if not _host_ready(plugin_path):
         return jsonify({
             'error': 'No VST host installed on the server',
             'hint': 'pip install dawdreamer'
@@ -301,13 +305,17 @@ def render_plugin():
             plugin_path, note, duration, velocity
         )
     except vst_host.HostUnavailable as exc:
-        return jsonify({'error': str(exc), 'hint': 'pip install dawdreamer'}), 503
+        hint = 'pip install dawdreamer'
+        if '32-bit' in str(exc):
+            hint = ('Check the network connection: the 32-bit Python runtime '
+                    'could not be downloaded')
+        return jsonify({'error': str(exc), 'hint': hint}), 503
     except Exception as exc:
         message = str(exc)
         if 'Unable to load' in message or 'does not accept MIDI' in message:
             return jsonify({
                 'error': 'Plugin cannot be rendered on this host: ' + message,
-                'hint': 'Only 64-bit instrument VSTs can be rendered'
+                'hint': 'Choose an instrument plugin that accepts MIDI notes'
             }), 503
         return jsonify({'error': 'Render failed: ' + message}), 500
     return send_file(wav_path, mimetype='audio/wav', as_attachment=False)
