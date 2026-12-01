@@ -6,7 +6,10 @@ export type PluginFamily = 'guitar' | 'sax' | 'synth';
 export type PluginCategory = 'instrument' | 'effect';
 
 export function isPluginFile(node: LibraryNode): boolean {
-  return node.type === 'file' && PLUGIN_EXTENSIONS.test(node.name);
+  return (
+    node.type === 'file' &&
+    (PLUGIN_EXTENSIONS.test(node.name) || PLUGIN_EXTENSIONS.test(node.path))
+  );
 }
 
 function containsPlugin(node: LibraryNode): boolean {

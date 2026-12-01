@@ -179,6 +179,7 @@
 @if (store.activePlugin(); as plugin) {
   <app-plugin-window
     [node]="plugin"
+    [autoAudition]="store.pluginAutoAudition()"
     (add)="store.addPlugin($event)"
     (preview)="store.previewPlugin($event)"
     (close)="store.closePluginWindow()" />

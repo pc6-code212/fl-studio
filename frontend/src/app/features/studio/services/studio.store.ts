@@ -149,6 +149,8 @@ export class StudioStore implements OnDestroy {
   readonly libraryError = signal('');
   readonly openMessage = signal('');
   readonly activePlugin = signal<LibraryNode | null>(null);
+  /** Volume to audition when a plugin window is opened from a rack channel. */
+  readonly pluginAutoAudition = signal<number | null>(null);
 
   readonly panels = signal<PanelStates>({
     channelRack: {
@@ -885,7 +887,25 @@ export class StudioStore implements OnDestroy {
   }
 
   previewChannel(channel: Channel): void {
+    if (channel.kind === 'plugin' && channel.pluginPath) {
+      this.openChannelPlugin(channel);
+      return;
+    }
     this.playChannelNote(channel, 'C5');
+  }
+
+  /** Press a rack channel: pop its native window and stream its real sound. */
+  openChannelPlugin(channel: Channel): void {
+    if (channel.kind !== 'plugin' || !channel.pluginPath) {
+      this.playChannelNote(channel, 'C5');
+      return;
+    }
+    const node: LibraryNode = {
+      name: channel.name,
+      path: channel.pluginPath,
+      type: 'file'
+    };
+    this.openPluginWindow(node, channel.volume);
   }
 
   loadLibrary(): void {
@@ -929,18 +949,20 @@ export class StudioStore implements OnDestroy {
     }
   }
 
-  /** Open a plugin in the floating plugin window (webview editor). */
-  openPluginWindow(node: LibraryNode): void {
+  /** Open a plugin in the floating plugin window (native editor stream). */
+  openPluginWindow(node: LibraryNode, autoAudition: number | null = null): void {
     if (!isPluginNode(node)) {
       return;
     }
     // Unlock the shared AudioContext from this click so streamed plugin audio
     // can start without the browser blocking autoplay.
     this.engine.liveContext();
+    this.pluginAutoAudition.set(autoAudition);
     this.activePlugin.set(node);
   }
 
   closePluginWindow(): void {
+    this.pluginAutoAudition.set(null);
     this.activePlugin.set(null);
   }
 

@@ -10,7 +10,9 @@ import {
   output,
   signal
 } from '@angular/core';
+import { AudioEngineService } from '@core/services/audio-engine.service';
 import { PluginLiveService } from '@core/services/plugin-live.service';
+import { PluginRenderService } from '@core/services/plugin-render.service';
 import { LibraryNode } from '@features/studio/models/studio.model';
 import {
   firstPluginFile,
@@ -31,10 +33,14 @@ const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', '
 })
 export class PluginWindowComponent {
   private readonly live = inject(PluginLiveService);
+  private readonly pluginAudio = inject(PluginRenderService);
+  private readonly engine = inject(AudioEngineService);
 
   @ViewChild('liveCanvas') canvasRef?: ElementRef<HTMLCanvasElement>;
 
   readonly node = input<LibraryNode | null>(null);
+  /** When set, auto-audition the plugin once it is live (rack channel press). */
+  readonly autoAudition = input<number | null>(null);
 
   readonly add = output<LibraryNode>();
   readonly preview = output<LibraryNode>();
@@ -67,6 +73,7 @@ export class PluginWindowComponent {
   });
 
   private lastMove = 0;
+  private auditioned = false;
 
   readonly name = computed(() => {
     const node = this.node();
@@ -105,16 +112,62 @@ export class PluginWindowComponent {
     this.live.onVideo(blob => this.drawFrame(blob));
     this.live.onSize((w, h) => this.nativeSize.set({ w, h }));
 
-    effect(onCleanup => {
+    effect(
+      onCleanup => {
+        const node = this.node();
+        const file = node ? firstPluginFile(node) : undefined;
+        this.auditioned = false;
+        if (!file) {
+          return;
+        }
+        const role = this.category();
+        this.hasVideo.set(false);
+        this.live.start(file.path, role);
+        onCleanup(() => this.live.stop());
+      },
+      { allowSignalWrites: true }
+    );
+
+    // Once the native host is live, play the channel's real sound.
+    effect(() => {
+      const status = this.live.status();
+      const volume = this.autoAudition();
       const node = this.node();
-      const file = node ? firstPluginFile(node) : undefined;
-      if (!file) {
+      if (!node || volume == null || this.isEffect() || this.auditioned) {
         return;
       }
-      const role = this.category();
-      this.hasVideo.set(false);
-      this.live.start(file.path, role);
-      onCleanup(() => this.live.stop());
+      if (status.state !== 'live') {
+        return;
+      }
+      this.auditioned = true;
+      window.setTimeout(
+        () => this.live.noteOn(noteToMidi('C5'), 110, 1.4),
+        150
+      );
+    });
+
+    // If the native host cannot load (e.g. a 32-bit plugin), fall back to the
+    // backend-rendered / synth voice so the channel still makes sound.
+    effect(() => {
+      const status = this.live.status();
+      const volume = this.autoAudition();
+      const node = this.node();
+      if (!node || volume == null || this.isEffect() || this.auditioned) {
+        return;
+      }
+      if (status.state !== 'error') {
+        return;
+      }
+      this.auditioned = true;
+      const path = firstPluginFile(node)?.path ?? node.path;
+      this.pluginAudio.play(path, 'C5', volume, () =>
+        this.engine.playChannelNote(
+          pluginDisplayName(node),
+          volume,
+          'C5',
+          'plugin'
+        )
+      );
     });
   }
 

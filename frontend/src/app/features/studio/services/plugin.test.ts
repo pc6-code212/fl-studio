@@ -26,6 +26,16 @@ test('plugin binaries are recognised by extension', () => {
   assert.equal(isPluginFile(folder('Bundle', [file('Lead.dll')])), false);
 });
 
+test('a channel node without an extension is a plugin via its path', () => {
+  const channelNode = file(
+    'DSK Guitars Nylon',
+    'plugins/instruments/DSK Guitars Nylon/DSK Guitars Nylon.dll'
+  );
+  assert.equal(isPluginFile(channelNode), true);
+  assert.equal(isPluginNode(channelNode), true);
+  assert.deepEqual(firstPluginFile(channelNode), channelNode);
+});
+
 test('a folder is a plugin when it bundles a binary', () => {
   const bundle = folder('DSK Guitars', [
     folder('win64', [file('DSK Guitars.dll')])
