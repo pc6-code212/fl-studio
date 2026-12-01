@@ -66,6 +66,9 @@ user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.D
 user32.WindowFromPoint.restype = ctypes.c_void_p
 user32.WindowFromPoint.argtypes = [wt.POINT]
 user32.PostMessageW.argtypes = [ctypes.c_void_p, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
 
 gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
 gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
@@ -302,7 +305,15 @@ class LiveHost:
         while self.running:
             hwnd, _rect = _find_editor_window()
             if hwnd:
-                self.editor_hwnd = hwnd
+                if self.editor_hwnd != hwnd:
+                    self.editor_hwnd = hwnd
+                    # Surface the real plugin popup on the desktop.
+                    try:
+                        user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
+                    except Exception:
+                        pass
                 try:
                     result = _capture_client_jpeg(hwnd)
                 except Exception:

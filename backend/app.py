@@ -144,12 +144,34 @@ def _prune_live_sessions():
             _live_sessions.pop(sid, None)
 
 
+def _hostable_plugin(rel_path):
+    """Resolve a requested plugin and reject missing or 32-bit binaries.
+
+    Returns ``(plugin_path, None)`` on success, otherwise ``(None, response)``.
+    """
+    plugin_path = vst_host.resolve_plugin_path(rel_path)
+    if not plugin_path or not os.path.isfile(plugin_path):
+        return None, (jsonify({
+            'error': 'Plugin not found',
+            'hint': 'Choose a .dll or .vst3 plugin from the browser.',
+        }), 404)
+    arch = vst_host.plugin_arch(plugin_path)
+    if arch == 'x86':
+        return None, (jsonify({
+            'error': 'This plugin is 32-bit and cannot be hosted '
+                     '(the server only runs 64-bit VSTs).',
+            'hint': 'Add the 64-bit build of this plugin.',
+            'arch': arch,
+        }), 422)
+    return plugin_path, None
+
+
 def _launch_live_host(plugin_path, role):
     port = _free_port()
     flags = 0x08000000 if sys.platform.startswith('win') else 0  # CREATE_NO_WINDOW
     proc = subprocess.Popen(
         [
-            sys.executable,
+            vst_host.vst_python(),
             os.path.join(BASE_DIR, 'vst_live.py'),
             '--plugin', plugin_path,
             '--role', role,
@@ -199,9 +221,9 @@ def start_live_session():
     _prune_live_sessions()
     data = request.json or {}
     rel_path = data.get('path') or data.get('pluginPath')
-    plugin_path = vst_host.resolve_plugin_path(rel_path)
-    if not plugin_path or not os.path.isfile(plugin_path):
-        return jsonify({'error': 'Plugin not found'}), 404
+    plugin_path, error = _hostable_plugin(rel_path)
+    if error:
+        return error
     if not vst_host.host_available():
         return jsonify({
             'error': 'No VST host installed on the server',
@@ -263,9 +285,9 @@ def _stop_all_live_sessions():
 def render_plugin():
     data = request.json or {}
     rel_path = data.get('path') or data.get('pluginPath')
-    plugin_path = vst_host.resolve_plugin_path(rel_path)
-    if not plugin_path or not os.path.isfile(plugin_path):
-        return jsonify({'error': 'Plugin not found'}), 404
+    plugin_path, error = _hostable_plugin(rel_path)
+    if error:
+        return error
     if not vst_host.host_available():
         return jsonify({
             'error': 'No VST host installed on the server',
@@ -345,5 +367,54 @@ def serve_angular(path):
         return jsonify({'error': 'Not found'}), 404
     return send_from_directory(app.config['STATIC_FOLDER'], 'index.html')
 
+def _dawdreamer_available(python_exe=None):
+    """Whether the current (or given) interpreter can import dawdreamer."""
+    if python_exe is None:
+        try:
+            import dawdreamer  # noqa: F401
+            return True
+        except Exception:
+            return False
+    try:
+        probe = subprocess.run(
+            [python_exe, '-c', 'import dawdreamer'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=45,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return False
+
+
+def _ensure_vst_interpreter():
+    """Re-launch under the 3.13 venv when started with a plain Python.
+
+    dawdreamer only ships CPython 3.13 wheels, so a backend started with the
+    system Python (3.14 here) cannot host native VSTs. Swap to ``venv313`` so
+    plugin hosting works no matter how the server was launched.
+    """
+    if _dawdreamer_available():
+        return
+    if sys.platform.startswith('win'):
+        candidate = os.path.join(BASE_DIR, 'venv313', 'Scripts', 'python.exe')
+    else:
+        candidate = os.path.join(BASE_DIR, 'venv313', 'bin', 'python')
+    if not os.path.isfile(candidate):
+        return
+    same = os.path.normcase(os.path.abspath(candidate)) == os.path.normcase(
+        os.path.abspath(sys.executable)
+    )
+    if same or not _dawdreamer_available(candidate):
+        return
+    print(f'Re-launching backend with VST-capable interpreter: {candidate}',
+          flush=True)
+    script = os.path.abspath(sys.argv[0])
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(candidate, [candidate, script, *sys.argv[1:]])
+
+
 if __name__ == '__main__':
+    _ensure_vst_interpreter()
     app.run(host='0.0.0.0', port=5000, debug=True)

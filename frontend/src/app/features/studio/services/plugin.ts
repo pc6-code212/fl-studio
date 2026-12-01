@@ -1,6 +1,8 @@
 import type { LibraryNode } from '../models/studio.model';
 
-const PLUGIN_EXTENSIONS = /\.(dll|vst3?|instr|component|so|mse)$/i;
+// Only real hostable plugin binaries. FL presets (.instr) and DSK sample data
+// (.mse) are not plugins and must never become plugin channels.
+const PLUGIN_EXTENSIONS = /\.(dll|vst3?|component|so)$/i;
 
 export type PluginFamily = 'guitar' | 'sax' | 'synth';
 export type PluginCategory = 'instrument' | 'effect';

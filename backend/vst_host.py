@@ -8,6 +8,8 @@ path + note + duration so the same note is only generated once.
 import hashlib
 import io
 import os
+import subprocess
+import sys
 import threading
 import wave
 
@@ -18,30 +20,89 @@ BLOCK_SIZE = 512
 PLUGIN_EXTENSIONS = ('.dll', '.vst3', '.vst', '.so')
 
 _lock = threading.Lock()
-_cached_host = None
-_host_checked = False
+_cached_python = None
+_cached_available = None
 
 
 class HostUnavailable(RuntimeError):
     """Raised when no VST host is installed on the machine."""
 
 
+def _interpreter_candidates():
+    """Interpreters that might be able to import dawdreamer, best first."""
+    yield sys.executable
+    if sys.platform.startswith('win'):
+        yield os.path.join(BASE_DIR, 'venv313', 'Scripts', 'python.exe')
+    else:
+        yield os.path.join(BASE_DIR, 'venv313', 'bin', 'python')
+
+
+def _can_host(python_exe):
+    try:
+        probe = subprocess.run(
+            [python_exe, '-c', 'import dawdreamer'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return False
+
+
+def _resolve_vst_python():
+    global _cached_python, _cached_available
+    if _cached_available is not None:
+        return
+    seen = set()
+    for exe in _interpreter_candidates():
+        if not exe or exe in seen:
+            continue
+        seen.add(exe)
+        if os.path.isfile(exe) and _can_host(exe):
+            _cached_python = exe
+            _cached_available = True
+            return
+    _cached_python = sys.executable
+    _cached_available = False
+
+
+def vst_python():
+    """Path to the interpreter that can host plugins (venv313 if needed)."""
+    _resolve_vst_python()
+    return _cached_python
+
+
 def host_name():
     """Return the name of the available host, or ``None``."""
-    global _cached_host, _host_checked
-    if not _host_checked:
-        try:
-            import dawdreamer  # noqa: F401
-
-            _cached_host = 'dawdreamer'
-        except Exception:
-            _cached_host = None
-        _host_checked = True
-    return _cached_host
+    return 'dawdreamer' if host_available() else None
 
 
 def host_available():
-    return host_name() is not None
+    _resolve_vst_python()
+    return bool(_cached_available)
+
+
+_PE_MACHINES = {0x8664: 'x64', 0x14C: 'x86'}
+
+
+def plugin_arch(path):
+    """Best-effort PE bitness: ``'x64'``, ``'x86'`` or ``None`` if unknown."""
+    try:
+        with open(path, 'rb') as handle:
+            if handle.read(2) != b'MZ':
+                return None
+            handle.seek(0x3C)
+            offset = handle.read(4)
+            if len(offset) < 4:
+                return None
+            handle.seek(int.from_bytes(offset, 'little'))
+            if handle.read(4) != b'PE\x00\x00':
+                return None
+            machine = int.from_bytes(handle.read(2), 'little')
+    except OSError:
+        return None
+    return _PE_MACHINES.get(machine)
 
 
 def resolve_plugin_path(rel_path):

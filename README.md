@@ -43,8 +43,11 @@ browser, the backend now **opens the real plugin** in a dedicated host process
 
 Notes:
 
-- Only **64-bit** plugins load (the bundled DSK guitars are 32-bit; `OTT_x64`
-  works). 32-bit plugins fall back to the webview + offline render path.
+- Only **64-bit** plugins load. The bundled `Dexed.vst3` (instrument) and
+  `OTT_x64.dll` (effect) work; the bundled DSK guitars are 32-bit and are
+  rejected with a clear message. DSK `.mse` files are sample data, not plugins,
+  and are never offered as plugin channels.
+- 32-bit / unsupported plugins fall back to the webview + offline render path.
 - The native editor is rendered on the machine running the backend, so this
   works best when the backend runs on the same desktop you're using.
 - Audio/UI streaming needs `dawdreamer`, `numpy`, `pillow` and `websockets`

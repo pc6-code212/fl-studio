@@ -36,6 +36,18 @@ test('a channel node without an extension is a plugin via its path', () => {
   assert.deepEqual(firstPluginFile(channelNode), channelNode);
 });
 
+test('FL presets and DSK sample data are not plugins', () => {
+  assert.equal(isPluginFile(file('Soprano Sax.mse')), false);
+  assert.equal(isPluginFile(file('Piano.instr')), false);
+  const saxBundle = folder('DSK Saxophones - win64', [
+    folder('DSK Saxophones.instruments', [
+      file('Soprano Sax.mse', 'DSK/Soprano Sax.mse')
+    ])
+  ]);
+  assert.equal(isPluginNode(saxBundle), false);
+  assert.equal(firstPluginFile(saxBundle), undefined);
+});
+
 test('a folder is a plugin when it bundles a binary', () => {
   const bundle = folder('DSK Guitars', [
     folder('win64', [file('DSK Guitars.dll')])
