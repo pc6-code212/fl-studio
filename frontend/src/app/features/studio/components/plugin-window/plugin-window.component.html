@@ -1,43 +1,109 @@
 @if (node()) {
   <div class="plugin-backdrop" (click)="close.emit()"></div>
-  <div class="plugin-window" [class]="'family-' + family()">
+  <div class="plugin-window" [class]="'family-' + family()" [class.live-mode]="isLive()">
     <div class="plugin-titlebar">
-      <span class="plugin-led"></span>
+      <span class="plugin-led" [class.live]="isLive()"></span>
       <div class="plugin-titles">
         <h2>{{ name() }}</h2>
-        <span class="plugin-sub">{{ familyLabel() }} &middot; VST webview</span>
+        <span class="plugin-sub">
+          {{ familyLabel() }} &middot;
+          @if (isLive()) {
+            live native host &middot; {{ nativeSize().w }}&times;{{ nativeSize().h }}
+          } @else if (isConnecting()) {
+            opening native host&hellip;
+          } @else {
+            VST webview
+          }
+        </span>
       </div>
       <button class="plugin-close" title="Close" (click)="close.emit()">&#10005;</button>
     </div>
 
-    <div class="plugin-screen">
-      <div class="scope">
-        @for (bar of pads; track bar; let i = $index) {
-          <span class="scope-bar" [style.height.%]="18 + ((i * 37) % 70)"></span>
-        }
-      </div>
+    <div class="plugin-screen" [class.is-live]="isLive() || isConnecting()">
+      @if (isLive() || isConnecting()) {
+        <div class="live-stage">
+          @if (!hasVideo()) {
+            <div class="live-loading">
+              <span class="live-spinner"></span>
+              {{ isConnecting() ? 'Starting plugin host…' : 'Streaming editor…' }}
+            </div>
+          }
+          <canvas
+            #liveCanvas
+            class="live-canvas"
+            [class.ready]="hasVideo()"
+            (pointerdown)="onPointerDown($event)"
+            (pointerup)="onPointerUp($event)"
+            (pointerleave)="onPointerUp($event)"
+            (pointermove)="onPointerMove($event)"
+            (wheel)="onWheel($event)"
+            (contextmenu)="$event.preventDefault()"
+          ></canvas>
+        </div>
 
-      <div class="knob-bank">
-        @for (value of knobs; track $index) {
-          <div class="plugin-knob">
-            <div class="dial" [style.transform]="'rotate(' + (-135 + value * 2.7) + 'deg)'"></div>
-            <span class="knob-label">K{{ $index + 1 }}</span>
+        <div class="live-bar">
+          <span class="live-dot" [class.on]="hasVideo()"></span>
+          <span>{{ hasVideo() ? 'Live UI + audio' : 'Waiting for frames' }}</span>
+          @if (isEffect()) {
+            <span class="live-hint">demo tone input</span>
+          }
+        </div>
+
+        @if (!isEffect()) {
+          <div class="key-bed live-keys">
+            @for (note of noteKeys; track note.midi) {
+              <button
+                type="button"
+                class="plugin-key"
+                [class.black]="note.black"
+                (pointerdown)="onKeyDown(note.midi)"
+                (pointerup)="onKeyUp(note.midi)"
+                (pointerleave)="onKeyUp(note.midi)"
+              >{{ note.label }}</button>
+            }
           </div>
         }
-      </div>
+      } @else {
+        <div class="scope">
+          @for (bar of pads; track bar; let i = $index) {
+            <span class="scope-bar" [style.height.%]="18 + ((i * 37) % 70)"></span>
+          }
+        </div>
 
-      <div class="key-bed">
-        @for (key of pads; track key; let i = $index) {
-          <span class="plugin-key" [class.black]="key.includes('#')">{{ key }}</span>
+        <div class="knob-bank">
+          @for (value of knobs; track $index) {
+            <div class="plugin-knob">
+              <div class="dial" [style.transform]="'rotate(' + (-135 + value * 2.7) + 'deg)'"></div>
+              <span class="knob-label">K{{ $index + 1 }}</span>
+            </div>
+          }
+        </div>
+
+        @if (!isEffect()) {
+          <div class="key-bed">
+            @for (key of pads; track key) {
+              <span class="plugin-key" [class.black]="key.includes('#')">{{ key }}</span>
+            }
+          </div>
         }
-      </div>
+      }
     </div>
+
+    @if (liveError()) {
+      <div class="live-error">{{ liveError() }}</div>
+    }
 
     <div class="plugin-footer">
       <span class="plugin-path" [title]="path()">{{ path() }}</span>
       <div class="plugin-actions">
-        <button class="plugin-btn" title="Preview C5" (click)="onPreview()">&#9654; Audition</button>
-        <button class="plugin-btn primary" title="Add as a channel" (click)="onAdd()">+ Add to Channel Rack</button>
+        @if (!isEffect()) {
+          @if (!isLive()) {
+            <button class="plugin-btn" title="Preview C5" (click)="onPreview()">&#9654; Audition</button>
+          }
+          <button class="plugin-btn primary" title="Add as a channel" (click)="onAdd()">+ Add to Channel Rack</button>
+        } @else {
+          <button class="plugin-btn primary" title="Add to the mixer FX chain" (click)="onAdd()">+ Add to Mixer</button>
+        }
       </div>
     </div>
   </div>

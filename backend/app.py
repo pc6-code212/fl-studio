@@ -1,13 +1,24 @@
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, send_file
 from flask_cors import CORS
+import atexit
 import os
+import socket
 import subprocess
 import sys
+import threading
+import uuid
+
+import vst_host
 
 app = Flask(__name__)
 CORS(app)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Live plugin host sessions: id -> {proc, port, path, role}
+_live_sessions = {}
+_live_lock = threading.Lock()
+LIVE_READY_TIMEOUT = 30
 
 # Sample / plugin library folders
 LIBRARY_DIRS = {
@@ -88,6 +99,196 @@ def open_library_folder():
 @app.route('/api/library/file/<path:rel_path>', methods=['GET'])
 def get_library_file(rel_path):
     return send_from_directory(BASE_DIR, rel_path)
+
+
+@app.route('/api/plugins/capabilities', methods=['GET'])
+def plugin_capabilities():
+    available = vst_host.host_available()
+    return jsonify({
+        'available': available,
+        'host': vst_host.host_name(),
+        'sampleRate': vst_host.SAMPLE_RATE,
+        'live': available,
+        'hint': None if available else 'pip install dawdreamer'
+    })
+
+
+def _free_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def _terminate(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=4)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _prune_live_sessions():
+    with _live_lock:
+        dead = [
+            sid for sid, info in _live_sessions.items()
+            if info['proc'].poll() is not None
+        ]
+        for sid in dead:
+            _live_sessions.pop(sid, None)
+
+
+def _launch_live_host(plugin_path, role):
+    port = _free_port()
+    flags = 0x08000000 if sys.platform.startswith('win') else 0  # CREATE_NO_WINDOW
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            os.path.join(BASE_DIR, 'vst_live.py'),
+            '--plugin', plugin_path,
+            '--role', role,
+            '--port', str(port),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        cwd=BASE_DIR,
+        bufsize=1,
+        creationflags=flags,
+    )
+    state = {'ready': False, 'error': None, 'log': []}
+    ready = threading.Event()
+
+    def reader():
+        try:
+            for raw in proc.stdout:
+                line = raw.rstrip('\r\n')
+                if not line:
+                    continue
+                state['log'].append(line)
+                del state['log'][:-20]
+                if line == 'READY':
+                    state['ready'] = True
+                    ready.set()
+                elif line.startswith('ERROR'):
+                    state['error'] = line
+                    ready.set()
+        finally:
+            ready.set()
+
+    threading.Thread(target=reader, daemon=True).start()
+    ready.wait(timeout=LIVE_READY_TIMEOUT)
+
+    if not state['ready']:
+        _terminate(proc)
+        message = state['error'] or 'Timed out loading the plugin'
+        if state['log']:
+            message += ' (' + ' | '.join(state['log'][-4:]) + ')'
+        raise RuntimeError(message)
+    return proc, port
+
+
+@app.route('/api/plugins/live', methods=['POST'])
+def start_live_session():
+    _prune_live_sessions()
+    data = request.json or {}
+    rel_path = data.get('path') or data.get('pluginPath')
+    plugin_path = vst_host.resolve_plugin_path(rel_path)
+    if not plugin_path or not os.path.isfile(plugin_path):
+        return jsonify({'error': 'Plugin not found'}), 404
+    if not vst_host.host_available():
+        return jsonify({
+            'error': 'No VST host installed on the server',
+            'hint': 'Run the backend with the 3.13 venv (pip install dawdreamer)'
+        }), 503
+
+    role = 'effect' if data.get('role') == 'effect' else 'instrument'
+    try:
+        proc, port = _launch_live_host(plugin_path, role)
+    except Exception as exc:
+        return jsonify({'error': 'Could not open plugin: ' + str(exc)}), 500
+
+    session_id = uuid.uuid4().hex
+    with _live_lock:
+        _live_sessions[session_id] = {
+            'proc': proc,
+            'port': port,
+            'path': plugin_path,
+            'role': role,
+        }
+    return jsonify({
+        'id': session_id,
+        'ws': 'ws://127.0.0.1:%d' % port,
+        'role': role,
+        'name': os.path.splitext(os.path.basename(plugin_path))[0],
+    })
+
+
+@app.route('/api/plugins/live/<session_id>', methods=['DELETE'])
+def stop_live_session(session_id):
+    with _live_lock:
+        session = _live_sessions.pop(session_id, None)
+    if not session:
+        return jsonify({'error': 'Session not found'}), 404
+    _terminate(session['proc'])
+    return jsonify({'result': 'stopped'})
+
+
+@app.route('/api/plugins/live', methods=['GET'])
+def list_live_sessions():
+    with _live_lock:
+        sessions = [
+            {'id': sid, 'role': info['role'], 'port': info['port']}
+            for sid, info in _live_sessions.items()
+        ]
+    return jsonify({'sessions': sessions})
+
+
+@atexit.register
+def _stop_all_live_sessions():
+    with _live_lock:
+        sessions = list(_live_sessions.values())
+        _live_sessions.clear()
+    for session in sessions:
+        _terminate(session['proc'])
+
+
+@app.route('/api/plugins/render', methods=['POST'])
+def render_plugin():
+    data = request.json or {}
+    rel_path = data.get('path') or data.get('pluginPath')
+    plugin_path = vst_host.resolve_plugin_path(rel_path)
+    if not plugin_path or not os.path.isfile(plugin_path):
+        return jsonify({'error': 'Plugin not found'}), 404
+    if not vst_host.host_available():
+        return jsonify({
+            'error': 'No VST host installed on the server',
+            'hint': 'pip install dawdreamer'
+        }), 503
+    try:
+        note = int(data.get('note', 60))
+        duration = max(0.05, min(8.0, float(data.get('duration', 1.0))))
+        velocity = max(1, min(127, int(data.get('velocity', 100))))
+        wav_path = vst_host.render_plugin_note(
+            plugin_path, note, duration, velocity
+        )
+    except vst_host.HostUnavailable as exc:
+        return jsonify({'error': str(exc), 'hint': 'pip install dawdreamer'}), 503
+    except Exception as exc:
+        message = str(exc)
+        if 'Unable to load' in message or 'does not accept MIDI' in message:
+            return jsonify({
+                'error': 'Plugin cannot be rendered on this host: ' + message,
+                'hint': 'Only 64-bit instrument VSTs can be rendered'
+            }), 503
+        return jsonify({'error': 'Render failed: ' + message}), 500
+    return send_file(wav_path, mimetype='audio/wav', as_attachment=False)
 
 
 @app.route('/api/songs', methods=['GET'])

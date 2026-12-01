@@ -127,6 +127,32 @@
   color: var(--accent);
 }
 
+.strip-fx {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.fx-chip {
+  width: 100%;
+  padding: 2px 3px;
+  border-radius: 2px;
+  border: 1px solid #0f1012;
+  background: linear-gradient(180deg, #34383e, #25272b);
+  color: #8fd0ff;
+  font-size: 8px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.fx-chip:hover {
+  filter: brightness(1.3);
+}
+
 .master-strip {
   flex: 0 0 62px;
   margin-left: 4px;

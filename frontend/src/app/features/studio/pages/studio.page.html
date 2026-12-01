@@ -114,6 +114,7 @@
     (masterVolumeChange)="store.setMasterVolume($event)"
     (toggleMute)="store.toggleMute($event)"
     (toggleSolo)="store.toggleSolo($event)"
+    (removeEffect)="store.removeEffectFromMixer($event.id, $event.index)"
     (collapseToggle)="store.togglePanelCollapsed('mixer')"
     (maximizeToggle)="store.togglePanelMaximized('mixer')"
     (floatToggle)="store.togglePanelFloating('mixer')"
@@ -138,7 +139,7 @@
     (openFolder)="store.openFolder($any($event))"
     (previewFile)="store.previewFile($event)"
     (openPlugin)="store.openPluginWindow($event)"
-    (addPlugin)="store.addPluginToRack($event)" />
+    (addPlugin)="store.addPlugin($event)" />
 
   <app-max-section
     [channelRackTemplate]="channelRackPanel"
@@ -178,7 +179,7 @@
 @if (store.activePlugin(); as plugin) {
   <app-plugin-window
     [node]="plugin"
-    (add)="store.addPluginToRack($event)"
+    (add)="store.addPlugin($event)"
     (preview)="store.previewPlugin($event)"
     (close)="store.closePluginWindow()" />
 }

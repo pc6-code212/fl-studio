@@ -3,6 +3,7 @@ import type { LibraryNode } from '../models/studio.model';
 const PLUGIN_EXTENSIONS = /\.(dll|vst3?|instr|component|so|mse)$/i;
 
 export type PluginFamily = 'guitar' | 'sax' | 'synth';
+export type PluginCategory = 'instrument' | 'effect';
 
 export function isPluginFile(node: LibraryNode): boolean {
   return node.type === 'file' && PLUGIN_EXTENSIONS.test(node.name);
@@ -44,6 +45,18 @@ export function pluginFamily(node: LibraryNode): PluginFamily {
     return 'sax';
   }
   return 'synth';
+}
+
+/**
+ * Whether a plugin belongs on the channel rack or the mixer. Effects must never
+ * become channels; they are inserts on a mixer strip.
+ */
+export function pluginCategory(node: LibraryNode): PluginCategory {
+  const segments = node.path.toLowerCase().replace(/\\/g, '/').split('/');
+  if (segments.includes('effects')) {
+    return 'effect';
+  }
+  return 'instrument';
 }
 
 /** First plugin binary inside a file or folder bundle. */

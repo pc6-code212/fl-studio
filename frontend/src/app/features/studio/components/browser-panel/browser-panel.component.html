@@ -111,7 +111,7 @@
               @if (isPlugin(item.node)) {
                 <button
                   class="add-btn"
-                  title="Add to channel rack"
+                  title="Add to mixer FX"
                   (click)="onPluginAdd(item.node); $event.stopPropagation()">+</button>
               }
             </li>
@@ -123,7 +123,7 @@
       </div>
 
       <div class="library-path">
-        Click to open in the webview &middot; double-click or + to add to the Channel Rack
+        Click to open in the webview &middot; double-click or + to add (instruments to the rack, effects to the mixer)
       </div>
 
       @if (openMessage()) {

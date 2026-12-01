@@ -3,11 +3,15 @@ const SEMITONES: { [key: string]: number } = {
   'F#': 6, 'G': 7, 'G#': 8, 'A': 9, 'A#': 10, 'B': 11
 };
 
-export function noteToFrequency(label: string): number {
-  const match = label.match(/^([A-G]#?)(\d)$/);
+export function noteToMidi(label: string): number {
+  const match = label.match(/^([A-G]#?)(-?\d+)$/);
   if (!match) {
-    return 440;
+    return 69;
   }
-  const midi = SEMITONES[match[1]] + (parseInt(match[2], 10) + 1) * 12;
+  return SEMITONES[match[1]] + (parseInt(match[2], 10) + 1) * 12;
+}
+
+export function noteToFrequency(label: string): number {
+  const midi = noteToMidi(label);
   return 440 * Math.pow(2, (midi - 69) / 12);
 }

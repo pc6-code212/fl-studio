@@ -11,6 +11,7 @@ export interface Channel {
   solo: boolean;
   kind?: 'synth' | 'plugin';
   pluginPath?: string;
+  effects?: string[];
 }
 
 export interface PianoRow {

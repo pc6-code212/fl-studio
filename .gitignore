@@ -22,6 +22,8 @@ node_modules/
 # Virtual environments
 .venv/
 venv/
+venv313/
+venv*/
 ENV/
 env/
 .env/
@@ -36,6 +38,7 @@ env/
 # Flask specific
 instance/
 .webassets-cache
+.render_cache/
 
 # Local databases (SQLite)
 *.db

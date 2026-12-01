@@ -31,6 +31,16 @@
         <button class="mini-btn mute" [class.on]="ch.muted" (click)="toggleMute.emit(ch.id)">M</button>
         <button class="mini-btn solo" [class.on]="ch.solo" (click)="toggleSolo.emit(ch.id)">S</button>
         <div class="strip-name" [style.color]="ch.color">{{ ch.name }}</div>
+        @if (ch.effects?.length) {
+          <div class="strip-fx">
+            @for (fx of ch.effects ?? []; track $index) {
+              <button
+                class="fx-chip"
+                [title]="'Remove ' + fx"
+                (click)="removeEffect.emit({ id: ch.id, index: $index })">{{ fx }}</button>
+            }
+          </div>
+        }
       </div>
     }
 

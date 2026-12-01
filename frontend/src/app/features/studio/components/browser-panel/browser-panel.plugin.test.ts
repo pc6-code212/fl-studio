@@ -16,7 +16,7 @@ test('the browser exposes plugin open and add events', () => {
   assert.match(ts, /readonly addPlugin = output<LibraryNode>\(\);/);
 });
 
-test('clicking a plugin opens it and double-click adds it to the rack', () => {
+test('clicking a plugin opens it and double-click adds it', () => {
   const open = /onPluginClick\(node: LibraryNode\): void \{([\s\S]*?)\n  \}/.exec(
     ts
   )?.[1] ?? '';

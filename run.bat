@@ -2,7 +2,8 @@
 title FL Studio Angular + Flask
 
 :: Start Flask backend - keeps window open
-start "FL Studio Backend" cmd /k "cd /d C:\Apps\protect\dev\fl studio\backend && venv\Scripts\activate && python app.py"
+:: venv313 is Python 3.13 + dawdreamer, required to host native VST plugins.
+start "FL Studio Backend" cmd /k "cd /d C:\Apps\protect\dev\fl studio\backend && venv313\Scripts\activate && python app.py"
 
 :: Wait for backend to initialize
 timeout /t 3 /nobreak >nul

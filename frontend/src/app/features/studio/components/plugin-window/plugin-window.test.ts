@@ -41,6 +41,14 @@ test('the plugin editor can audition and add the plugin to the rack', () => {
   assert.match(preview, /this\.preview\.emit\(node\)/);
 });
 
+test('effect plugins are added to the mixer, not the channel rack', () => {
+  assert.match(ts, /pluginCategory\(node\)/);
+  assert.match(ts, /readonly isEffect = computed\(\(\) => this\.category\(\) === 'effect'\)/);
+  assert.match(html, /@if \(!isEffect\(\)\)/);
+  assert.match(html, /Add to Mixer/);
+  assert.match(html, /Add to Channel Rack/);
+});
+
 test('the webview floats above the workspace with a dismiss backdrop', () => {
   assert.match(css, /:host\s*\{[^}]*position:\s*fixed/);
   assert.match(css, /:host\s*\{[^}]*z-index:\s*5000/);

@@ -26,6 +26,17 @@ export class AudioEngineService implements OnDestroy {
     }
   }
 
+  /** Shared AudioContext used to schedule streamed native-plugin audio. */
+  liveContext(): AudioContext {
+    return this.ensureAudio();
+  }
+
+  /** Master bus output that streamed plugin audio should connect to. */
+  liveOutput(): AudioNode {
+    this.ensureAudio();
+    return this.masterNode!;
+  }
+
   playVoice(name: VoiceName, volume: number, step: number): void {
     const ctx = this.ensureAudio();
     const t = ctx.currentTime + 0.005;
@@ -215,6 +226,26 @@ export class AudioEngineService implements OnDestroy {
       osc.start(t);
       osc.stop(t + 0.7);
     });
+  }
+
+  /** Decode a rendered plugin WAV coming from the backend. */
+  async decodeAudio(data: ArrayBuffer): Promise<AudioBuffer | null> {
+    try {
+      return await this.ensureAudio().decodeAudioData(data);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Play a pre-rendered buffer through the master bus. */
+  playBuffer(buffer: AudioBuffer, volume: number): void {
+    const ctx = this.ensureAudio();
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.value = Math.pow(Math.max(0, volume) / 100, 1.4);
+    source.connect(gain).connect(this.masterNode!);
+    source.start();
   }
 
   playPianoNote(label: string): void {

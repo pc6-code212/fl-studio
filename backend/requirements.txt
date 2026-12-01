@@ -1,0 +1,8 @@
+# Backend runtime dependencies (Python 3.13)
+# dawdreamer ships Windows cp313 wheels; install into backend/venv313.
+flask
+flask-cors
+dawdreamer
+numpy
+pillow
+websockets

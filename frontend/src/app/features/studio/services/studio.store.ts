@@ -1,6 +1,7 @@
 import { Injectable, OnDestroy, computed, effect, inject, signal } from '@angular/core';
 import { AudioEngineService } from '@core/services/audio-engine.service';
 import { LibraryApiService, LibraryFolder } from '@core/services/library-api.service';
+import { PluginRenderService } from '@core/services/plugin-render.service';
 import { clamp } from '@shared/utils/format';
 import { mapLibraryResponse } from '../mappers/library.mapper';
 import { applyNoteMove } from '../components/piano-roll/piano-roll.drag';
@@ -32,6 +33,7 @@ import { PanelRect, ResizeEdge, resizePanelRect } from './panel-resize';
 import {
   firstPluginFile,
   isPluginNode,
+  pluginCategory,
   pluginDisplayName
 } from './plugin';
 
@@ -46,6 +48,7 @@ const PANEL_MIN_SIZE: Record<PanelId, { width: number; height: number }> = {
 export class StudioStore implements OnDestroy {
   private readonly engine = inject(AudioEngineService);
   private readonly libraryApi = inject(LibraryApiService);
+  private readonly pluginAudio = inject(PluginRenderService);
 
   readonly stepCount = 16;
   readonly steps = Array.from({ length: this.stepCount }, (_, i) => i);
@@ -432,12 +435,7 @@ export class StudioStore implements OnDestroy {
     this.pressedNotes.set(this.resolveHeldNotes());
     const channel = this.selected();
     if (channel) {
-      this.engine.playChannelNote(
-        channel.name,
-        channel.volume,
-        label,
-        channel.kind
-      );
+      this.playChannelNote(channel, label);
     }
   }
 
@@ -447,12 +445,7 @@ export class StudioStore implements OnDestroy {
     );
     const channel = this.selected();
     if (channel) {
-      this.engine.playChannelNote(
-        channel.name,
-        channel.volume,
-        label,
-        channel.kind
-      );
+      this.playChannelNote(channel, label);
     }
   }
 
@@ -941,6 +934,9 @@ export class StudioStore implements OnDestroy {
     if (!isPluginNode(node)) {
       return;
     }
+    // Unlock the shared AudioContext from this click so streamed plugin audio
+    // can start without the browser blocking autoplay.
+    this.engine.liveContext();
     this.activePlugin.set(node);
   }
 
@@ -948,20 +944,34 @@ export class StudioStore implements OnDestroy {
     this.activePlugin.set(null);
   }
 
-  /** Audition a plugin with its own family timbre. */
+  /** Audition a plugin using the backend-rendered original sound. */
   previewPlugin(node: LibraryNode): void {
-    this.engine.playChannelNote(
-      pluginDisplayName(node),
-      78,
-      'C5',
-      'plugin'
+    if (pluginCategory(node) === 'effect') {
+      return;
+    }
+    const pluginFile = firstPluginFile(node);
+    const path = pluginFile?.path ?? node.path;
+    this.pluginAudio.play(path, 'C5', 78, () =>
+      this.engine.playChannelNote(pluginDisplayName(node), 78, 'C5', 'plugin')
     );
   }
 
-  /** Add a plugin from the browser to the channel rack. */
+  /** Route a browser plugin: instruments to the rack, effects to the mixer. */
+  addPlugin(node: LibraryNode): void {
+    if (!isPluginNode(node)) {
+      return;
+    }
+    if (pluginCategory(node) === 'effect') {
+      this.addEffectToMixer(node);
+      return;
+    }
+    this.addPluginToRack(node);
+  }
+
+  /** Add an instrument plugin from the browser to the channel rack. */
   addPluginToRack(node: LibraryNode): void {
     const pattern = this.activePattern();
-    if (!pattern || !isPluginNode(node)) {
+    if (!pattern || !isPluginNode(node) || pluginCategory(node) === 'effect') {
       return;
     }
     const id = pattern.channels.reduce(
@@ -972,6 +982,7 @@ export class StudioStore implements OnDestroy {
       this.playlistPalette[pattern.channels.length % this.playlistPalette.length];
     const notes = this.createChannelNotes([]);
     const pluginFile = firstPluginFile(node);
+    const pluginPath = pluginFile?.path ?? node.path;
     const channel: Channel = {
       id,
       name: pluginDisplayName(node),
@@ -984,7 +995,7 @@ export class StudioStore implements OnDestroy {
       muted: false,
       solo: false,
       kind: 'plugin',
-      pluginPath: pluginFile?.path ?? node.path
+      pluginPath
     };
     this.patterns.update(list =>
       list.map(item =>
@@ -995,7 +1006,35 @@ export class StudioStore implements OnDestroy {
     );
     this.selectedChannel.set(pattern.channels.length);
     this.openPanel('channelRack');
-    this.engine.playChannelNote(channel.name, channel.volume, 'C5', 'plugin');
+    this.pluginAudio.play(pluginPath, 'C5', channel.volume, () =>
+      this.engine.playChannelNote(channel.name, channel.volume, 'C5', 'plugin')
+    );
+  }
+
+  /** Effects live on a mixer strip, never as channel-rack channels. */
+  addEffectToMixer(node: LibraryNode): void {
+    const channel = this.selected();
+    if (!channel || !isPluginNode(node) || pluginCategory(node) !== 'effect') {
+      return;
+    }
+    const name = pluginDisplayName(node);
+    this.updateChannel(channel.id, {
+      effects: [...(channel.effects ?? []), name]
+    });
+    this.openPanel('mixer');
+    this.openMessage.set(
+      `Added ${name} to mixer channel ${channel.mixerChannel}`
+    );
+  }
+
+  removeEffectFromMixer(channelId: number, index: number): void {
+    const channel = this.channels().find(item => item.id === channelId);
+    if (!channel) {
+      return;
+    }
+    this.updateChannel(channelId, {
+      effects: (channel.effects ?? []).filter((_, i) => i !== index)
+    });
   }
 
   private resolveClipChannel(clip: PlaylistClip): Channel | undefined {
@@ -1119,6 +1158,18 @@ export class StudioStore implements OnDestroy {
   }
 
   private playChannelNote(channel: Channel, label: string): void {
+    if (channel.kind === 'plugin' && channel.pluginPath) {
+      const path = channel.pluginPath;
+      this.pluginAudio.play(path, label, channel.volume, () =>
+        this.engine.playChannelNote(
+          channel.name,
+          channel.volume,
+          label,
+          'plugin'
+        )
+      );
+      return;
+    }
     this.engine.playChannelNote(
       channel.name,
       channel.volume,

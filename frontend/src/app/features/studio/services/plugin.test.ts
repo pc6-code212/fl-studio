@@ -5,6 +5,7 @@ import {
   firstPluginFile,
   isPluginFile,
   isPluginNode,
+  pluginCategory,
   pluginDisplayName,
   pluginFamily
 } from './plugin.ts';
@@ -51,6 +52,21 @@ test('plugin families keep their own timbre', () => {
   assert.equal(pluginFamily(file('DSK Saxophones - win64.dll')), 'sax');
   assert.equal(pluginFamily(file('Brass Section.vst3')), 'sax');
   assert.equal(pluginFamily(file('OTT.dll')), 'synth');
+});
+
+test('effects route to the mixer, instruments to the rack', () => {
+  assert.equal(
+    pluginCategory(file('OTT.dll', 'plugins/effects/ott/OTT.dll')),
+    'effect'
+  );
+  assert.equal(
+    pluginCategory(file('OTT_x64.dll', 'plugins/effects/ott/OTT_x64.dll')),
+    'effect'
+  );
+  assert.equal(
+    pluginCategory(file('DSK Guitars.dll', 'plugins/instruments/DSK Guitars.dll')),
+    'instrument'
+  );
 });
 
 test('firstPluginFile finds the nested binary of a bundle', () => {

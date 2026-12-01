@@ -29,6 +29,7 @@ export class MixerPanelComponent {
   readonly masterVolumeChange = output<number>();
   readonly toggleMute = output<number>();
   readonly toggleSolo = output<number>();
+  readonly removeEffect = output<{ id: number; index: number }>();
   readonly collapseToggle = output<void>();
   readonly maximizeToggle = output<void>();
   readonly floatToggle = output<void>();

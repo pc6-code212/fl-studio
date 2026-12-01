@@ -7,11 +7,7 @@ import {
   LibraryResponse
 } from '@features/studio/models/studio.model';
 import { formatSize } from '@shared/utils/format';
-import {
-  isPluginFile,
-  isPluginNode,
-  pluginDisplayName
-} from '../../services/plugin';
+import { isPluginFile, isPluginNode } from '../../services/plugin';
 
 @Component({
   selector: 'app-browser-panel',
@@ -63,10 +59,6 @@ export class BrowserPanelComponent {
 
   isPlugin(node: LibraryNode): boolean {
     return isPluginNode(node);
-  }
-
-  pluginName(node: LibraryNode): string {
-    return pluginDisplayName(node);
   }
 
   onPluginClick(node: LibraryNode): void {
