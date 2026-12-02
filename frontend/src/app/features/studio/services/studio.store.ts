@@ -1,8 +1,10 @@
 import { Injectable, OnDestroy, computed, effect, inject, signal } from '@angular/core';
 import { AudioEngineService } from '@core/services/audio-engine.service';
 import { LibraryApiService, LibraryFolder } from '@core/services/library-api.service';
+import { PluginLiveService } from '@core/services/plugin-live.service';
 import { PluginRenderService } from '@core/services/plugin-render.service';
 import { clamp } from '@shared/utils/format';
+import { noteToMidi } from '@shared/utils/notes';
 import { mapLibraryResponse } from '../mappers/library.mapper';
 import { applyNoteMove } from '../components/piano-roll/piano-roll.drag';
 import {
@@ -49,6 +51,7 @@ export class StudioStore implements OnDestroy {
   private readonly engine = inject(AudioEngineService);
   private readonly libraryApi = inject(LibraryApiService);
   private readonly pluginAudio = inject(PluginRenderService);
+  private readonly live = inject(PluginLiveService);
 
   readonly stepCount = 16;
   readonly steps = Array.from({ length: this.stepCount }, (_, i) => i);
@@ -1182,6 +1185,13 @@ export class StudioStore implements OnDestroy {
   private playChannelNote(channel: Channel, label: string): void {
     if (channel.kind === 'plugin' && channel.pluginPath) {
       const path = channel.pluginPath;
+      // When this exact plugin is already open in the live native host, play
+      // it directly so the computer keyboard voices the real open plugin
+      // instead of a slow offline render.
+      if (this.isLivePlugin(path)) {
+        this.live.noteOn(noteToMidi(label), 100, 1.2);
+        return;
+      }
       this.pluginAudio.play(path, label, channel.volume, () =>
         this.engine.playChannelNote(
           channel.name,
@@ -1198,6 +1208,19 @@ export class StudioStore implements OnDestroy {
       label,
       channel.kind
     );
+  }
+
+  /** Whether the live native host is playing the plugin at ``path``. */
+  private isLivePlugin(path: string): boolean {
+    if (this.live.status().state !== 'live') {
+      return false;
+    }
+    const node = this.activePlugin();
+    if (!node) {
+      return false;
+    }
+    const file = firstPluginFile(node);
+    return (file?.path ?? node.path) === path;
   }
 
   private createPlaylistTracks(): PlaylistTrack[] {

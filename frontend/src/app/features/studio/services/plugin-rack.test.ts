@@ -60,6 +60,18 @@ test('plugin channels stream the backend-rendered sound', () => {
   assert.match(body, /this\.engine\.playChannelNote/);
 });
 
+test('keyboard notes voice the open live plugin instead of a slow render', () => {
+  const body = method(store, 'playChannelNote');
+  assert.match(body, /this\.isLivePlugin\(path\)/);
+  assert.match(body, /this\.live\.noteOn\(noteToMidi\(label\),\s*100,\s*1\.2\)/);
+
+  const live = method(store, 'isLivePlugin');
+  assert.match(live, /this\.live\.status\(\)\.state !== 'live'/);
+  assert.match(live, /this\.activePlugin\(\)/);
+  assert.match(live, /firstPluginFile\(node\)/);
+  assert.match(live, /=== path/);
+});
+
 test('opening the plugin webview is guarded to plugin nodes', () => {
   const body = method(store, 'openPluginWindow');
   assert.match(body, /isPluginNode\(node\)/);
