@@ -241,8 +241,11 @@ export class PluginLiveService {
     source.buffer = buffer;
     source.connect(output);
     const now = ctx.currentTime;
-    if (this.nextTime < now + 0.03) {
-      this.nextTime = now + 0.06;
+    // Only jump the playhead forward when the buffer is actually about to be
+    // late. Rebuffering while still ahead inserts silence and clips the note
+    // (an audible "cut"), so keep a steady cursor and a small safety margin.
+    if (this.nextTime < now + 0.01) {
+      this.nextTime = now + 0.05;
     }
     source.start(this.nextTime);
     this.nextTime += buffer.duration;

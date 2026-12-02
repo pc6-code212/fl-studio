@@ -49,8 +49,8 @@ FRAME_VIDEO = 0x02
 
 SAMPLE_RATE = 44100
 BLOCK_SIZE = 512
-AUDIO_BLOCK = 0.04          # seconds rendered per audio iteration
-AUDIO_LEAD = 0.12           # how far ahead of wall-clock we render
+AUDIO_BLOCK = 0.02          # seconds rendered per audio iteration
+AUDIO_LEAD = 0.10           # how far ahead of wall-clock we render
 CAPTURE_INTERVAL = 0.05     # ~20 fps
 JPEG_QUALITY = 78
 
@@ -663,15 +663,18 @@ class LiveHost:
         while self.running:
             elapsed = time.monotonic() - started
             if self.render_time < elapsed + AUDIO_LEAD:
-                target = self.render_time + AUDIO_BLOCK
                 try:
+                    # Advance render_time while still holding the lock so a
+                    # note arriving mid-render is never scheduled at a position
+                    # the engine has already passed (which would drop it).
                     with self.lock:
+                        target = self.render_time + AUDIO_BLOCK
                         self.engine.render(target)
+                        audio = self.engine.get_audio()
+                        self.render_time = target
                 except Exception as exc:  # render failures are fatal for audio
                     self.send_json({'type': 'error', 'message': f'audio: {exc}'})
                     return
-                audio = self.engine.get_audio()
-                self.render_time = target
                 total = audio.shape[1]
                 chunk = audio[:, previous:total]
                 previous = total

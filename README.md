@@ -4,7 +4,41 @@
 
 An Angular + Flask music workstation with a channel rack, piano roll, mixer, browser and a Web Audio synth engine.
 
-## Run
+## Run (native Python app — recommended)
+
+The desktop app is a pure-Python replacement for the browser frontend. It opens
+the **real plugin editor as its own native window** and plays audio **directly
+through the sound card** — no WebSocket, no JPEG capture, no streaming.
+
+```bat
+run_native.bat
+```
+
+- `native/main.py` — PySide6 window with the browser, channel rack, on-screen
+  piano and computer-keyboard input (Z–M / Q–U).
+- `native/plugin_host.py` — one process **per plugin** (dawdreamer + sounddevice).
+  It owns the plugin, shows its real editor on the OS main thread, renders audio
+  in a background thread and writes it to the output device. The UI talks to it
+  over a tiny localhost JSON socket (`native/ipc.py`).
+
+Double-click a plugin in the browser to add it to the rack, then use
+**Open Plugin** (or double-click the channel) to load it and show its editor.
+Select a channel and play the computer keyboard or the on-screen piano. Each
+channel runs as its own process, so multiple plugins can be open at once.
+
+Install into the same `venv313` used for dawdreamer:
+
+```bat
+backend\venv313\Scripts\python -m pip install -r native\requirements.txt
+```
+
+Run the headless tests:
+
+```bat
+backend\venv313\Scripts\python native\test_core.py
+```
+
+## Run (legacy web version)
 
 ```bat
 run.bat
@@ -32,7 +66,7 @@ Browsers can't load `.dll`/`.vst3` plugins. When you open a plugin from the
 browser, the backend now **opens the real plugin** in a dedicated host process
 (`backend/vst_live.py`) and streams it back:
 
-- **Original audio** — dawdreamer renders the plugin in ~40 ms blocks; PCM16
+- **Original audio** — dawdreamer renders the plugin in ~20 ms blocks; PCM16
   is streamed over a WebSocket and played through the shared master bus.
 - **Original UI** — the plugin's native editor window is captured on the server
   with GDI (`PrintWindow`) and streamed as JPEG frames into the plugin window.

@@ -14,6 +14,18 @@ const renderer = readFileSync(
   new URL('../../../core/services/plugin-render.service.ts', import.meta.url),
   'utf8'
 );
+const liveHost = readFileSync(
+  new URL('../../../../../../backend/vst_live.py', import.meta.url),
+  'utf8'
+);
+const liveHost32 = readFileSync(
+  new URL('../../../../../../backend/vst32_host.py', import.meta.url),
+  'utf8'
+);
+const liveClient = readFileSync(
+  new URL('../../../core/services/plugin-live.service.ts', import.meta.url),
+  'utf8'
+);
 
 test('the backend exposes a plugin render endpoint', () => {
   assert.match(app, /@app\.route\('\/api\/plugins\/render'/);
@@ -39,6 +51,17 @@ test('rendered plugin audio is cached as WAV', () => {
   assert.match(host, /CACHE_DIR/);
   assert.match(host, /wave\.open/);
   assert.match(host, /hashlib\.sha1/);
+});
+
+test('the live host keeps keyboard latency low without underrunning', () => {
+  assert.match(liveHost, /AUDIO_BLOCK = 0\.02/);
+  assert.match(liveHost, /AUDIO_LEAD = 0\.10/);
+  assert.match(liveHost32, /LIVE_BLOCK = 512/);
+  assert.match(liveHost32, /AUDIO_LEAD = 0\.10/);
+  // The client keeps a steady ~50 ms playout cursor instead of rebuffering
+  // (which would insert silence and cut notes).
+  assert.match(liveClient, /if \(this\.nextTime < now \+ 0\.01\)/);
+  assert.match(liveClient, /this\.nextTime = now \+ 0\.05/);
 });
 
 test('the frontend renders plugin audio through the backend', () => {

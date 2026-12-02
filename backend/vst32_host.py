@@ -35,8 +35,8 @@ if BASE_DIR not in sys.path:
 
 SAMPLE_RATE = 44100
 BLOCK_SIZE = 512
-LIVE_BLOCK = 1024
-AUDIO_LEAD = 0.12
+LIVE_BLOCK = 512
+AUDIO_LEAD = 0.10
 CAPTURE_INTERVAL = 0.05
 
 # --- VST2 constants ---------------------------------------------------------
@@ -648,9 +648,12 @@ class BridgeHost:
                         self.send_json({'type': 'error', 'message': f'audio: {exc}'})
                         self.running = False
                         return
-                self.frame += LIVE_BLOCK
-                _render_frame = self.frame
-                _time_info.samplePos = float(self.frame)
+                    # Advance the clock under the lock so a note arriving
+                    # mid-block is scheduled ahead of processed audio, not
+                    # behind it (which would drop the note).
+                    self.frame += LIVE_BLOCK
+                    _render_frame = self.frame
+                    _time_info.samplePos = float(self.frame)
                 left = outputs[0] if outputs else []
                 right = outputs[1] if len(outputs) > 1 else left
                 pcm = bytearray(LIVE_BLOCK * 4)
