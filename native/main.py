@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QSpinBox, QVBoxLayout, QWidget,
 )
 
+import audio_client
 import host
 import keys
 import library
@@ -25,7 +26,6 @@ import models
 import plugin_window
 import project
 import store as store_module
-import synth
 import theme
 import widgets
 
@@ -92,7 +92,8 @@ class MainWindow(QMainWindow):
         self._pending_notes: dict[int, list[int]] = {}
         self._floaters: dict[str, FloatingWindow] = {}
         self._plugin_windows: dict[int, plugin_window.PluginWindow] = {}
-        self._synth = synth.InternalSynth()
+        self._engine = audio_client.AudioEngineClient()
+        self._audio_error_shown = False
         self._project_path: str | None = None
         self._dirty = False
         self._suppress_dirty = False
@@ -329,16 +330,26 @@ class MainWindow(QMainWindow):
             f'{name}{marker} — FL Studio (Python Native)')
 
     def _on_store_changed(self) -> None:
+        self._sync_audio()
         if self._suppress_dirty:
             return
         if not self._dirty:
             self._dirty = True
             self._update_title()
 
-    def _stop_all_hosts(self) -> None:
-        self._synth.panic()
+    def _sync_audio(self) -> None:
+        self._engine.set_master(self.store.master_volume)
         for pattern in self.store.patterns:
             for channel in pattern.channels:
+                if channel.host is not None:
+                    self._engine.set_source_mix(
+                        id(channel), channel.volume, channel.pan)
+
+    def _stop_all_hosts(self) -> None:
+        self._engine.panic()
+        for pattern in self.store.patterns:
+            for channel in pattern.channels:
+                self._engine.remove_source(id(channel))
                 if channel.host is not None:
                     channel.host.stop()
                     channel.host = None
@@ -422,9 +433,10 @@ class MainWindow(QMainWindow):
             return
         midi = models.note_to_midi(label)
         if channel.kind != 'plugin' or not channel.plugin_path:
-            self._synth.note_on(
+            self._engine.note_on(
                 midi, duration, delay, channel.name,
-                channel.volume, channel.pan, self.store.master_volume)
+                channel.volume, channel.pan)
+            self._notify_audio_failure()
             return
         runner = self._ensure_host(channel)
         if runner is not None and runner.conn is not None:
@@ -433,12 +445,19 @@ class MainWindow(QMainWindow):
             self._pending_notes.setdefault(id(channel), []).append(
                 (midi, duration, delay))
 
+    def _notify_audio_failure(self) -> None:
+        if self._audio_error_shown or self._engine.ensure_started():
+            return
+        self._audio_error_shown = True
+        self.store.status_message.emit(
+            'Audio output unavailable — check the default sound device')
+
     def _on_transport_changed(self) -> None:
         if not self.store.is_playing:
             self._clear_host_midi()
 
     def _clear_host_midi(self) -> None:
-        self._synth.panic()
+        self._engine.panic()
         seen: set[int] = set()
         for pattern in self.store.patterns:
             for channel in pattern.channels:
@@ -612,9 +631,10 @@ class MainWindow(QMainWindow):
             return
         midi = models.note_to_midi(label)
         if channel.kind != 'plugin' or not channel.plugin_path:
-            self._synth.note_on(
+            self._engine.note_on(
                 midi, 0.8, 0.0, channel.name,
-                channel.volume, channel.pan, self.store.master_volume)
+                channel.volume, channel.pan)
+            self._notify_audio_failure()
             return
         runner = self._ensure_host(channel)
         if runner is not None and runner.conn is not None:
@@ -630,19 +650,27 @@ class MainWindow(QMainWindow):
             return None
         plugin = library.PluginInfo(
             name=channel.name, path=channel.plugin_path, category='instrument')
-        runner = host.HostRunner(plugin, self)
+        shm_name, capacity = self._engine.create_source(id(channel))
+        self._engine.set_source_mix(id(channel), channel.volume, channel.pan)
+        runner = host.HostRunner(
+            plugin, self, audio_shm=shm_name, audio_capacity=capacity)
         channel.host = runner
         channel.status = 'loading…'
         runner.ready.connect(lambda c=channel, r=runner: self._on_host_ready(c, r))
         runner.editor_ready.connect(
             lambda hwnd, width, height, c=channel:
             self._on_editor_ready(c, hwnd, width, height))
-        runner.failed.connect(lambda message, c=channel: self._on_host_failed(c, message))
-        runner.exited.connect(lambda c=channel: self._on_host_exited(c))
+        runner.failed.connect(
+            lambda message, r=runner, c=channel:
+            self._on_host_failed(c, message, r))
+        runner.exited.connect(
+            lambda r=runner, c=channel: self._on_host_exited(c, r))
+        self._notify_audio_failure()
         return runner
 
     def _on_host_ready(self, channel, runner) -> None:
-        channel.status = 'live (editor open)'
+        self._engine.set_source_mix(id(channel), channel.volume, channel.pan)
+        channel.status = 'live (shared audio)'
         pending = self._pending_notes.pop(id(channel), [])
         for midi, duration, delay in pending:
             if duration is None:
@@ -651,7 +679,7 @@ class MainWindow(QMainWindow):
                 runner.note_on(midi, 100, duration, delay)
         self.store.status_message.emit(f'{channel.name} is live — play the keyboard')
 
-    def _on_host_failed(self, channel, message: str) -> None:
+    def _on_host_failed(self, channel, message: str, runner=None) -> None:
         channel.status = f'error: {message[:60]}'
         self.store.status_message.emit(f'{channel.name}: {message}')
 
@@ -688,9 +716,12 @@ class MainWindow(QMainWindow):
         if window is not None:
             window.destroy_editor()
 
-    def _on_host_exited(self, channel) -> None:
+    def _on_host_exited(self, channel, runner=None) -> None:
+        if runner is not None and channel.host is not runner:
+            return
         channel.host = None
         channel.status = 'closed'
+        self._engine.remove_source(id(channel))
         self._drop_plugin_window(channel)
         self.store.status_message.emit(f'{channel.name} host closed')
 
@@ -759,7 +790,7 @@ class MainWindow(QMainWindow):
         for widget in self._floaters.values():
             widget.hide()
         for window in list(self._plugin_windows.values()):
-            window.hide()
+            window.destroy_editor()
         self._plugin_windows.clear()
         for channel in self.store.channels:
             if channel.host is not None:
@@ -768,7 +799,7 @@ class MainWindow(QMainWindow):
             for channel in pattern.channels:
                 if channel.host is not None:
                     channel.host.stop()
-        self._synth.stop()
+        self._engine.stop()
         super().closeEvent(event)
 
 

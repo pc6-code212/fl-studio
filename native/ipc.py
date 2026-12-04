@@ -132,6 +132,9 @@ class HostConnection:
     def set_param(self, index: int, value: float) -> None:
         self.send({'type': 'param', 'index': int(index), 'value': float(value)})
 
+    def quit(self) -> None:
+        self.send({'type': 'quit'})
+
     def close(self) -> None:
         try:
             self._sock.close()

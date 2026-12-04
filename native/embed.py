@@ -34,6 +34,11 @@ if IS_WINDOWS:
     SWP_NOACTIVATE = 0x0010
     SW_HIDE = 0
     SW_SHOW = 5
+    WM_CLOSE = 0x0010
+    WM_DESTROY = 0x0002
+    WM_SIZE = 0x0005
+    WM_APP_ADOPT = 0x8001
+    WS_OVERLAPPEDWINDOW = 0x00CF0000
 
     _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     _user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -46,12 +51,21 @@ if IS_WINDOWS:
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.c_uint]
     _user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    _user32.PostMessageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    _user32.SendMessageW.restype = ctypes.c_ssize_t
+    _user32.SendMessageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    _user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    _user32.DefWindowProcW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
     _user32.IsWindow.argtypes = [ctypes.c_void_p]
     _user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
     _user32.GetClientRect.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.wintypes.RECT)]
     _user32.GetWindowThreadProcessId.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    _user32.DestroyWindow.argtypes = [ctypes.c_void_p]
 
 
 def _window_text(hwnd: int) -> str:
@@ -65,6 +79,109 @@ def _class_name(hwnd: int) -> str:
     buffer = ctypes.create_unicode_buffer(256)
     _user32.GetClassNameW(hwnd, buffer, 256)
     return buffer.value
+
+
+if IS_WINDOWS:
+    _kernel32 = ctypes.windll.kernel32
+    _kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+    _kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+
+    _WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint,
+        ctypes.c_void_p, ctypes.c_void_p)
+
+    class _WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ('style', ctypes.c_uint),
+            ('lpfnWndProc', _WNDPROC),
+            ('cbClsExtra', ctypes.c_int),
+            ('cbWndExtra', ctypes.c_int),
+            ('hInstance', ctypes.c_void_p),
+            ('hIcon', ctypes.c_void_p),
+            ('hCursor', ctypes.c_void_p),
+            ('hbrBackground', ctypes.c_void_p),
+            ('lpszMenuName', ctypes.c_wchar_p),
+            ('lpszClassName', ctypes.c_wchar_p),
+        ]
+
+    _user32.RegisterClassW.restype = ctypes.c_ushort
+    _user32.RegisterClassW.argtypes = [ctypes.POINTER(_WNDCLASSW)]
+    _user32.CreateWindowExW.restype = ctypes.c_void_p
+    _user32.CreateWindowExW.argtypes = [
+        ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+
+
+class ContainerWindow:
+    """A plain Win32 window owned by the plugin host.
+
+    The JUCE editor is reparented into this window *inside its own process*.
+    Only this neutral window is handed to the UI process, so the UI never
+    reparents a foreign JUCE peer directly (which some plugins answer by
+    closing their editor).
+    """
+
+    def __init__(self, title: str = 'Dawn editor host',
+                 width: int = 866, height: int = 674):
+        self.hwnd = 0
+        self._editor = 0
+        self._callback = None
+        if not IS_WINDOWS:
+            return
+        instance = _kernel32.GetModuleHandleW(None)
+        class_name = 'DawnNativeEditorHost'
+        self._callback = _WNDPROC(self._wndproc)
+        wc = _WNDCLASSW()
+        wc.lpfnWndProc = self._callback
+        wc.hInstance = instance
+        wc.lpszClassName = class_name
+        _user32.RegisterClassW(ctypes.byref(wc))
+        self.hwnd = int(_user32.CreateWindowExW(
+            0, class_name, title, WS_OVERLAPPEDWINDOW,
+            0, 0, max(1, int(width)), max(1, int(height)),
+            None, None, instance, None) or 0)
+
+    def _wndproc(self, hwnd, message, wparam, lparam):
+        if message == WM_APP_ADOPT:
+            self._adopt(int(wparam or 0))
+            return 0
+        if message == WM_SIZE:
+            if self._editor and is_valid(self._editor):
+                width = int(lparam) & 0xFFFF
+                height = (int(lparam) >> 16) & 0xFFFF
+                resize_window(self._editor, width, height)
+            return 0
+        if message == WM_CLOSE:
+            return 0
+        return int(_user32.DefWindowProcW(hwnd, message, wparam, lparam))
+
+    def _adopt(self, editor: int) -> None:
+        if not editor or not self.hwnd:
+            return
+        style = _user32.GetWindowLongPtrW(editor, GWL_STYLE)
+        style &= ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
+                   | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+        style |= WS_CHILD
+        _user32.SetWindowLongPtrW(editor, GWL_STYLE, style)
+        _user32.SetParent(editor, self.hwnd)
+        self._editor = editor
+        width, height = client_size(self.hwnd)
+        _user32.SetWindowPos(editor, None, 0, 0, width, height,
+                             SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE)
+        _user32.ShowWindow(editor, SW_SHOW)
+        _user32.ShowWindow(self.hwnd, SW_HIDE)
+
+    def adopt(self, editor: int) -> bool:
+        if not IS_WINDOWS or not self.hwnd or not editor:
+            return False
+        _user32.SendMessageW(self.hwnd, WM_APP_ADOPT, editor, 0)
+        return True
+
+    def close(self) -> None:
+        if IS_WINDOWS and self.hwnd:
+            _user32.DestroyWindow(self.hwnd)
+            self.hwnd = 0
 
 
 def find_editor_window(pid: int) -> int | None:
@@ -144,6 +261,12 @@ def raise_window(hwnd: int) -> None:
     if IS_WINDOWS and hwnd:
         _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+
+
+def close_window(hwnd: int) -> None:
+    """Ask a foreign window to close (the plugin then leaves its editor loop)."""
+    if IS_WINDOWS and hwnd:
+        _user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
 
 
 def detach_window(hwnd: int) -> None:

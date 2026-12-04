@@ -1,4 +1,4 @@
-# Installed into backend/venv313 (same environment that hosts dawdreamer).
+# Native app dependencies (installed in native/venv313).
 dawdreamer
 numpy
 PySide6-Essentials

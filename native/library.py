@@ -1,4 +1,4 @@
-"""Scan the bundled plugin folders for hostable VST binaries."""
+"""Scan the native app's plugin folders for hostable VST binaries."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import os
 import re
 from dataclasses import dataclass
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLUGIN_ROOT = os.path.join(PROJECT_ROOT, 'backend', 'plugins')
+NATIVE_ROOT = os.path.dirname(os.path.abspath(__file__))
+PLUGIN_ROOT = os.path.join(NATIVE_ROOT, 'plugins')
+SAMPLE_ROOT = os.path.join(NATIVE_ROOT, 'samples')
 
 _PLUGIN_EXTS = ('.dll', '.vst', '.vst3')
 _NAME_SUFFIX = re.compile(r'[\s_-]+(win64|win32|x64)$', re.IGNORECASE)
@@ -46,10 +47,54 @@ def _is_plugin_binary(name: str) -> bool:
     return name.lower().endswith(_PLUGIN_EXTS)
 
 
-def scan(root: str = PLUGIN_ROOT) -> list[PluginInfo]:
+def plugin_roots() -> list[str]:
+    """Bundled folder plus user/standard VST locations.
+
+    ``FLSTUDIO_PLUGIN_DIRS`` may contain extra roots separated by ``;`` on
+    Windows (``os.pathsep`` elsewhere). Standard VST3 folders are included so
+    the native app behaves like a normal DAW without knowing about the legacy
+    backend.
+    """
+    roots = [PLUGIN_ROOT]
+    extra = os.environ.get('FLSTUDIO_PLUGIN_DIRS', '')
+    for root in extra.split(os.pathsep):
+        root = root.strip().strip('"')
+        if root:
+            roots.append(os.path.expandvars(root))
+    program_files = os.environ.get('PROGRAMFILES', r'C:\Program Files')
+    roots.append(os.path.join(program_files, 'Common Files', 'VST3'))
+    roots.append(os.path.join(program_files, 'VSTPlugins'))
+    roots.append(os.path.join(program_files, 'Steinberg', 'VSTPlugins'))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for root in roots:
+        normalised = os.path.normcase(os.path.abspath(root))
+        if normalised in seen:
+            continue
+        seen.add(normalised)
+        unique.append(root)
+    return unique
+
+
+def scan(root: str | None = None) -> list[PluginInfo]:
+    roots = [root] if root else plugin_roots()
     found: list[PluginInfo] = []
-    if not os.path.isdir(root):
-        return found
+    seen_paths: set[str] = set()
+    for base in roots:
+        if not os.path.isdir(base):
+            continue
+        for item in _scan_root(base):
+            key = os.path.normcase(os.path.abspath(item.path))
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            found.append(item)
+    found.sort(key=lambda item: (item.category, item.name.lower()))
+    return found
+
+
+def _scan_root(root: str) -> list[PluginInfo]:
+    found: list[PluginInfo] = []
     for dirpath, dirnames, filenames in os.walk(root):
         # A .vst3 bundle is a directory that is itself the plugin. Do not walk
         # into it; dawdreamer loads the bundle directory.
@@ -71,5 +116,4 @@ def scan(root: str = PLUGIN_ROOT) -> list[PluginInfo]:
                 path=path,
                 category=_category_for(path, root),
             ))
-    found.sort(key=lambda item: (item.category, item.name.lower()))
     return found

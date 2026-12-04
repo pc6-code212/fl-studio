@@ -12,6 +12,8 @@ import library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST_SCRIPT = os.path.join(HERE, 'plugin_host.py')
+_NATIVE_PY = os.path.join(HERE, 'venv313', 'Scripts', 'python.exe')
+PYTHON_EXE = _NATIVE_PY if os.path.isfile(_NATIVE_PY) else sys.executable
 NOTE_GATE = 1.2
 
 
@@ -21,7 +23,8 @@ class HostRunner(QObject):
     failed = Signal(str)
     exited = Signal()
 
-    def __init__(self, plugin: library.PluginInfo, parent=None):
+    def __init__(self, plugin: library.PluginInfo, parent=None,
+                 audio_shm: str | None = None, audio_capacity: int = 0):
         super().__init__(parent)
         self.plugin = plugin
         self.conn: ipc.HostConnection | None = None
@@ -30,11 +33,15 @@ class HostRunner(QObject):
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.readyReadStandardOutput.connect(self._on_output)
         self._proc.finished.connect(self._on_finished)
-        self._proc.start(sys.executable, [
+        args = [
             HOST_SCRIPT,
             '--plugin', plugin.path,
             '--role', plugin.role,
-        ])
+        ]
+        if audio_shm:
+            args.extend(['--audio-shm', audio_shm,
+                         '--audio-capacity', str(int(audio_capacity))])
+        self._proc.start(PYTHON_EXE, args)
 
     def _on_output(self) -> None:
         data = bytes(self._proc.readAllStandardOutput()).decode('utf-8', 'replace')
@@ -79,13 +86,21 @@ class HostRunner(QObject):
             self.conn.clear_midi()
 
     def stop(self) -> None:
-        if self.conn is not None:
+        conn, self.conn = self.conn, None
+        if conn is not None:
             try:
-                self.conn.close()
+                # Ask the host to close its editor and exit cleanly. Keep the
+                # socket open until it has gone so the command is delivered.
+                conn.quit()
             except Exception:  # noqa: BLE001
                 pass
-            self.conn = None
         if self._proc.state() != QProcess.ProcessState.NotRunning:
-            self._proc.terminate()
-            if not self._proc.waitForFinished(1500):
-                self._proc.kill()
+            if not self._proc.waitForFinished(2500):
+                self._proc.terminate()
+                if not self._proc.waitForFinished(1000):
+                    self._proc.kill()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass

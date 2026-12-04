@@ -786,8 +786,7 @@ class BrowserPanel(Panel):
 
     def _build_files(self, box: QVBoxLayout) -> None:
         self._section(box, 'Samples', 'samples')
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), 'backend', 'samples')
+        path = library.SAMPLE_ROOT
         entries = []
         if os.path.isdir(path):
             try:
@@ -795,13 +794,13 @@ class BrowserPanel(Panel):
             except OSError:
                 entries = []
         if not entries:
-            label = QLabel('(empty) - drop samples in backend/samples')
+            label = QLabel('(empty) - drop samples in native/samples')
             label.setObjectName('emptyHint')
             box.addWidget(label)
         else:
             for name in entries:
                 self._row(box, f'♪  {name}')
-        root = QLabel(f'root: {os.path.dirname(os.path.dirname(path))}')
+        root = QLabel(f'root: {path}')
         root.setObjectName('libraryPath')
         root.setWordWrap(True)
         box.addWidget(root)
@@ -828,8 +827,7 @@ class BrowserPanel(Panel):
         box.addWidget(path)
 
     def _open_folder(self, folder: str) -> None:
-        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        target = os.path.join(base, 'backend', folder)
+        target = os.path.join(library.NATIVE_ROOT, folder)
         os.makedirs(target, exist_ok=True)
         try:
             os.startfile(target)  # type: ignore[attr-defined]

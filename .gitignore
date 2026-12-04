@@ -12,6 +12,8 @@ todo.md
 samples/
 backend/samples/
 backend/plugins/
+native/plugins/
+native/samples/
 
 node_modules/
 .angular/

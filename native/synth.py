@@ -1,22 +1,18 @@
 """Polyphonic built-in instrument for channels that are not VST plugins.
 
-Keeps a small render queue full so the stock channel-rack sounds (Kick, Hat,
-808, Lead, Pad, …) play along with plugin channels during transport playback.
+The central audio engine pulls blocks from :meth:`InternalSynth.render` and
+mixes them with the plugin rings, so stock channel-rack sounds (Kick, Hat,
+808, Lead, Pad, …) play through the same single output stream.
 """
 
 from __future__ import annotations
 
 import math
 import threading
-import time
 
 import numpy as np
 
-import audio_out
-
 SAMPLE_RATE = 44100
-RENDER_BLOCK = 0.02
-RENDER_LEAD = 0.06
 
 
 def _midi_freq(note: int) -> float:
@@ -32,61 +28,20 @@ class _Voice:
         self.name = name.lower()
         self.gain = max(0.0, min(1.0, gain))
         self.pan = max(0.0, min(1.0, pan))
-        self.phase = 0.0
 
 
 class InternalSynth:
     def __init__(self):
-        self._output: audio_out.AudioOutput | None = None
         self._voices: list[_Voice] = []
         self._lock = threading.Lock()
         self._render_time = 0.0
-        self._running = False
-        self._thread: threading.Thread | None = None
         self._rng = np.random.default_rng()
-
-    # -- lifecycle ----------------------------------------------------------
-    def start(self) -> bool:
-        if self._running:
-            return True
-        try:
-            output = audio_out.AudioOutput(SAMPLE_RATE, 2, 512)
-            output.start()
-        except Exception:  # noqa: BLE001
-            return False
-        self._output = output
-        self._render_time = 0.0
-        self._running = True
-        self._thread = threading.Thread(target=self._render_loop, daemon=True)
-        self._thread.start()
-        return True
-
-    def stop(self) -> None:
-        self._running = False
-        thread = self._thread
-        if thread is not None:
-            thread.join(timeout=0.5)
-        self._thread = None
-        with self._lock:
-            self._voices.clear()
-        if self._output is not None:
-            self._output.stop()
-            self._output = None
-
-    def panic(self) -> None:
-        with self._lock:
-            self._voices.clear()
-            if self._output is not None:
-                self._output._queue.clear()
 
     # -- playback -----------------------------------------------------------
     def note_on(self, midi: int, duration: float = 0.5, delay: float = 0.0,
                 name: str = '', volume: int = 78, pan: int = 50,
                 master: int = 82) -> None:
-        if not self.start() or self._output is None:
-            return
         gain = (max(0, min(100, volume)) / 100.0) ** 2
-        gain *= max(0, min(100, master)) / 100.0
         stereo = max(0, min(100, pan)) / 100.0
         with self._lock:
             self._voices.append(_Voice(
@@ -98,24 +53,12 @@ class InternalSynth:
                 pan=stereo,
             ))
 
-    # -- rendering ----------------------------------------------------------
-    def _render_loop(self) -> None:
-        started = time.monotonic()
-        while self._running:
-            elapsed = time.monotonic() - started
-            if self._render_time < elapsed + RENDER_LEAD:
-                frames = int(RENDER_BLOCK * SAMPLE_RATE)
-                try:
-                    block = self._render(frames)
-                except Exception:  # noqa: BLE001
-                    self._running = False
-                    return
-                if self._output is not None:
-                    self._output.push(block)
-            else:
-                time.sleep(0.002)
+    def panic(self) -> None:
+        with self._lock:
+            self._voices.clear()
 
-    def _render(self, frames: int) -> np.ndarray:
+    # -- rendering ----------------------------------------------------------
+    def render(self, frames: int) -> np.ndarray:
         with self._lock:
             start = self._render_time
             self._render_time += frames / SAMPLE_RATE
