@@ -113,16 +113,21 @@ class HostConnection:
         except OSError:
             pass
 
-    def note_on(self, note: int, velocity: int = 100, duration: float = 0.8) -> None:
+    def note_on(self, note: int, velocity: int = 100, duration: float = 0.8,
+                delay: float = 0.0) -> None:
         self.send({
             'type': 'note_on',
             'note': int(note),
             'velocity': int(velocity),
             'duration': float(duration),
+            'delay': float(delay),
         })
 
     def note_off(self, note: int) -> None:
         self.send({'type': 'note_off', 'note': int(note)})
+
+    def clear_midi(self) -> None:
+        self.send({'type': 'clear_midi'})
 
     def set_param(self, index: int, value: float) -> None:
         self.send({'type': 'param', 'index': int(index), 'value': float(value)})

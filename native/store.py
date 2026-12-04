@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal
 
 import library
 import models
+import project
 from models import (
     Channel, PanelState, Pattern, PianoRow, PlaylistClip, PlaylistTrack,
     PLAYLIST_PALETTE, STEPS, STEPS_PER_BAR, STEPS_PER_CHANNEL_STEP,
@@ -32,6 +33,7 @@ class StudioStore(QObject):
     notes_changed = Signal()
     panel_changed = Signal()
     channel_note = Signal(object, str)
+    scheduled_note = Signal(object, str, float, float)
     open_plugin = Signal(object)
     status_message = Signal(str)
 
@@ -48,9 +50,15 @@ class StudioStore(QObject):
         self.selected_channel = 0
         self.pattern_number = 1
         self.keyboard_piano = True
+        self.automation_playback = True
         self.active_notes: set[str] = set()
         self.piano_roll_bars = models.PIANO_ROLL_BARS
         self.playlist_bars = models.PLAYLIST_BARS
+
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._restoring = False
+        self._applying_automation = False
 
         self.patterns = models.create_patterns()
         self.playlist_tracks = models.create_playlist_tracks(self.channels)
@@ -103,11 +111,87 @@ class StudioStore(QObject):
 
     @property
     def can_undo(self) -> bool:
-        return False
+        return bool(self._undo_stack)
 
     @property
     def can_redo(self) -> bool:
-        return False
+        return bool(self._redo_stack)
+
+    def _push_undo(self) -> None:
+        if self._restoring:
+            return
+        self._undo_stack.append(project.to_dict(self))
+        if len(self._undo_stack) > 100:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+
+    def clear_history(self) -> None:
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+    def undo(self) -> None:
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(project.to_dict(self))
+        snapshot = self._undo_stack.pop()
+        self._restoring = True
+        try:
+            project.restore(self, snapshot, preserve_hosts=True)
+        finally:
+            self._restoring = False
+        self._emit_changed()
+        self.notes_changed.emit()
+        self.panel_changed.emit()
+        self.selection_changed.emit(self.selected_channel)
+        self.status_message.emit('Undo')
+
+    def redo(self) -> None:
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(project.to_dict(self))
+        snapshot = self._redo_stack.pop()
+        self._restoring = True
+        try:
+            project.restore(self, snapshot, preserve_hosts=True)
+        finally:
+            self._restoring = False
+        self._emit_changed()
+        self.notes_changed.emit()
+        self.panel_changed.emit()
+        self.selection_changed.emit(self.selected_channel)
+        self.status_message.emit('Redo')
+
+    def reset(self) -> None:
+        self.stop()
+        self.bpm = 140
+        self.swing = 0
+        self.master_volume = 82
+        self.song_mode = False
+        self.selected_channel = 0
+        self.pattern_number = 1
+        self.keyboard_piano = True
+        self.automation_playback = True
+        self.active_notes.clear()
+        self.piano_roll_bars = models.PIANO_ROLL_BARS
+        self.playlist_bars = models.PLAYLIST_BARS
+        self.patterns = models.create_patterns()
+        self.playlist_tracks = models.create_playlist_tracks(self.channels)
+        self.playlist_clips = models.create_playlist_clips(
+            self.patterns, self.playlist_tracks)
+        self.panels = _default_panels()
+        self.panel_order = ['channelRack', 'pianoRoll', 'mixer', 'playlist']
+        self.center_panel = 'playlist'
+        self.rack_height = 320
+        self.playlist_height = 240
+        self.mixer_width = 316
+        self._next_clip_id = 1000
+        self._next_pattern_id = 100
+        self.clear_history()
+        self._emit_changed()
+        self.notes_changed.emit()
+        self.panel_changed.emit()
+        self.transport_changed.emit()
+        self.selection_changed.emit(0)
 
     def pattern_list(self) -> list[tuple[int, str]]:
         return [(index + 1, pattern.name) for index, pattern in enumerate(self.patterns)]
@@ -136,6 +220,7 @@ class StudioStore(QObject):
             self.selection_changed.emit(self.selected_channel)
 
     def add_pattern(self) -> None:
+        self._push_undo()
         pattern = Pattern(
             id=self._next_pattern_id,
             name=f'Pattern {len(self.patterns) + 1}',
@@ -153,6 +238,7 @@ class StudioStore(QObject):
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel is None:
             return
+        self._push_undo()
         start = step * STEPS_PER_CHANNEL_STEP
         span = STEPS_PER_CHANNEL_STEP
         if not active:
@@ -172,6 +258,7 @@ class StudioStore(QObject):
         channel = self.selected
         if channel is None or not (0 <= row_index < len(channel.notes)):
             return
+        self._push_undo()
         row = channel.notes[row_index]
         if active:
             row.notes[int(step)] = float(max(1, length))
@@ -185,6 +272,7 @@ class StudioStore(QObject):
         channel = self.selected
         if channel is None or not (0 <= row_index < len(channel.notes)):
             return
+        self._push_undo()
         channel.notes[row_index].notes.pop(int(step), None)
         self._emit_changed()
         self.notes_changed.emit()
@@ -192,32 +280,98 @@ class StudioStore(QObject):
     def toggle_mute(self, channel_id: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel:
+            self._push_undo()
             channel.muted = not channel.muted
             self._emit_changed()
 
     def toggle_solo(self, channel_id: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel:
+            self._push_undo()
             channel.solo = not channel.solo
             self._emit_changed()
 
     def set_channel_volume(self, channel_id: int, volume: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel:
-            channel.volume = max(0, min(100, int(volume)))
+            value = max(0, min(100, int(volume)))
+            if channel.volume == value:
+                return
+            channel.volume = value
+            if self.is_playing and self.is_recording and not self._applying_automation:
+                self._record_automation(channel, 'volume', value)
             self._emit_changed()
 
     def set_channel_pan(self, channel_id: int, pan: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel:
-            channel.pan = max(0, min(100, int(pan)))
+            value = max(0, min(100, int(pan)))
+            if channel.pan == value:
+                return
+            channel.pan = value
+            if self.is_playing and self.is_recording and not self._applying_automation:
+                self._record_automation(channel, 'pan', value)
             self._emit_changed()
 
     def set_channel_mixer(self, channel_id: int, value: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel:
+            self._push_undo()
             channel.mixer_channel = max(1, min(99, int(value)))
             self._emit_changed()
+
+    # -- automation ---------------------------------------------------------
+    def _record_automation(self, channel: Channel, param: str, value: int) -> None:
+        tick = max(0, self._absolute_step)
+        points = (channel.automation_volume if param == 'volume'
+                  else channel.automation_pan)
+        points[:] = [point for point in points if point[0] != tick]
+        points.append((tick, int(value)))
+        points.sort(key=lambda point: point[0])
+        self.status_message.emit(
+            f'{channel.name} {param} automation @ {tick}')
+
+    def _apply_automation(self, step: int) -> None:
+        changed = False
+        self._applying_automation = True
+        try:
+            for channel in self.channels:
+                for param, points in (('volume', channel.automation_volume),
+                                      ('pan', channel.automation_pan)):
+                    if not points:
+                        continue
+                    latest = None
+                    for tick, value in points:
+                        if tick <= step:
+                            latest = value
+                        else:
+                            break
+                    if latest is None:
+                        continue
+                    if param == 'volume' and channel.volume != latest:
+                        channel.volume = latest
+                        changed = True
+                    elif param == 'pan' and channel.pan != latest:
+                        channel.pan = latest
+                        changed = True
+        finally:
+            self._applying_automation = False
+        if changed:
+            self._emit_changed()
+
+    def clear_automation(self, channel_id: int | None = None) -> None:
+        self._push_undo()
+        for channel in self.channels:
+            if channel_id is None or channel.id == channel_id:
+                channel.automation_volume.clear()
+                channel.automation_pan.clear()
+        self._emit_changed()
+        self.status_message.emit('Automation cleared')
+
+    def toggle_automation_playback(self) -> None:
+        self.automation_playback = not self.automation_playback
+        self.status_message.emit(
+            'Automation playback ' + ('on' if self.automation_playback else 'off'))
 
     # -- transport ----------------------------------------------------------
     def toggle_play(self) -> None:
@@ -279,7 +433,18 @@ class StudioStore(QObject):
             self.current_step = self._absolute_step
             self.playlist_step = -1
             self.trigger_pattern_step(self.active_pattern, self._absolute_step)
+        if self.automation_playback and not self.is_recording:
+            self._apply_automation(self._absolute_step)
         self.playhead_changed.emit(self.current_step, self.playlist_step)
+
+    def _swing_delay(self, step: int) -> float:
+        if self.swing <= 0:
+            return 0.0
+        step_seconds = 60.0 / (self.bpm * (STEPS_PER_BAR / 4))
+        if (step // STEPS_PER_CHANNEL_STEP) % 2 == 1:
+            return (self.swing / 100.0) * 0.5 * (
+                STEPS_PER_CHANNEL_STEP * step_seconds)
+        return 0.0
 
     def trigger_pattern_step(self, pattern: Pattern | None, step: int) -> None:
         if pattern is None:
@@ -305,17 +470,40 @@ class StudioStore(QObject):
             self._trigger_channel_step(channel, local)
 
     def _trigger_channel_step(self, channel: Channel, step: int) -> None:
+        delay = self._swing_delay(step)
+        step_seconds = 60.0 / (self.bpm * (STEPS_PER_BAR / 4))
         for row in channel.notes:
-            if step in row.notes:
-                self.channel_note.emit(channel, row.label)
+            length = row.notes.get(step)
+            if length is not None:
+                self.scheduled_note.emit(
+                    channel, row.label, float(length) * step_seconds, delay)
 
     # -- notes / keyboard ---------------------------------------------------
     def press_label(self, label: str) -> None:
         self.active_notes.add(label)
         channel = self.selected
         if channel is not None:
+            if self.is_recording:
+                self._record_label(channel, label)
             self.channel_note.emit(channel, label)
         self.notes_changed.emit()
+
+    def _record_label(self, channel: Channel, label: str) -> None:
+        tick = self.current_step if self.current_step >= 0 else 0
+        grid = STEPS_PER_CHANNEL_STEP
+        quantized = max(0, min(PIANO_ROLL_STEPS - 1,
+                               int(round(tick / grid)) * grid))
+        row = next((item for item in channel.notes if item.label == label), None)
+        if row is None:
+            return
+        if quantized in row.notes:
+            return
+        self._push_undo()
+        row.notes[quantized] = float(grid)
+        self._emit_changed()
+        self.notes_changed.emit()
+        self.status_message.emit(
+            f'Recorded {label} on {channel.name} @ {quantized}')
 
     def release_label(self, label: str) -> None:
         if label in self.active_notes:
@@ -435,6 +623,7 @@ class StudioStore(QObject):
         pattern = self.active_pattern
         if pattern is None or node.category == 'effect':
             return
+        self._push_undo()
         new_id = max((channel.id for channel in pattern.channels), default=-1) + 1
         color = PLAYLIST_PALETTE[len(pattern.channels) % len(PLAYLIST_PALETTE)]
         channel = Channel(
@@ -459,6 +648,7 @@ class StudioStore(QObject):
         channel = self.selected
         if channel is None or node.category != 'effect':
             return
+        self._push_undo()
         channel.effects.append(node.name)
         self.open_panel('mixer')
         self._emit_changed()
@@ -468,6 +658,7 @@ class StudioStore(QObject):
     def remove_effect(self, channel_id: int, index: int) -> None:
         channel = next((c for c in self.channels if c.id == channel_id), None)
         if channel and 0 <= index < len(channel.effects):
+            self._push_undo()
             channel.effects.pop(index)
             self._emit_changed()
 
@@ -487,6 +678,7 @@ class StudioStore(QObject):
                          if clip.track == track_id and clip.start == bar_start), None)
         if existing is not None:
             return
+        self._push_undo()
         track = next((t for t in self.playlist_tracks if t.id == track_id), None)
         pattern_number = self.pattern_number
         channel = self.channels[track_id] if track_id < len(self.channels) else self.selected
@@ -504,18 +696,21 @@ class StudioStore(QObject):
         self._emit_changed()
 
     def remove_playlist_clip(self, clip_id: int) -> None:
+        self._push_undo()
         self.playlist_clips = [clip for clip in self.playlist_clips if clip.id != clip_id]
         self._emit_changed()
 
     def toggle_playlist_mute(self, track_id: int) -> None:
         track = next((t for t in self.playlist_tracks if t.id == track_id), None)
         if track:
+            self._push_undo()
             track.muted = not track.muted
             self._emit_changed()
 
     def toggle_playlist_solo(self, track_id: int) -> None:
         track = next((t for t in self.playlist_tracks if t.id == track_id), None)
         if track:
+            self._push_undo()
             track.solo = not track.solo
             self._emit_changed()
 

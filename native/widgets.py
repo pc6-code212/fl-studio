@@ -401,7 +401,17 @@ class Panel(QFrame):
 # ---------------------------------------------------------------------------
 # titlebar
 # ---------------------------------------------------------------------------
+class _MenuLabel(QLabel):
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+
 class TitleBar(QFrame):
+    menu_clicked = Signal(str, QPoint)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('titlebar')
@@ -426,8 +436,12 @@ class TitleBar(QFrame):
         menus.setSpacing(2)
         for name in ('File', 'Edit', 'Add', 'Pattern', 'View', 'Options',
                      'Tools', 'Help'):
-            label = QLabel(name)
+            label = _MenuLabel(name)
             label.setObjectName('menuLabel')
+            label.setCursor(Qt.CursorShape.PointingHandCursor)
+            label.clicked.connect(
+                lambda n=name, widget=label: self.menu_clicked.emit(
+                    n, widget.mapToGlobal(QPoint(0, widget.height()))))
             menus.addWidget(label)
         row.addLayout(menus)
         row.addStretch(1)
@@ -464,6 +478,8 @@ class Toolbar(QFrame):
         self.rec_btn = self._tbtn('●', 'Record', role='rec')
         self.undo_btn.setEnabled(False)
         self.redo_btn.setEnabled(False)
+        self.undo_btn.clicked.connect(store.undo)
+        self.redo_btn.clicked.connect(store.redo)
         self.stop_btn.clicked.connect(store.stop)
         self.rewind_btn.clicked.connect(store.stop)
         self.play_btn.clicked.connect(store.toggle_play)
@@ -618,6 +634,8 @@ class Toolbar(QFrame):
 
     def refresh(self) -> None:
         store = self.store
+        self.undo_btn.setEnabled(store.can_undo)
+        self.redo_btn.setEnabled(store.can_redo)
         theme.set_prop(self.play_btn, 'on', store.is_playing)
         theme.set_prop(self.rec_btn, 'on', store.is_recording)
         theme.set_prop(self.keys_btn, 'on', store.keyboard_piano)

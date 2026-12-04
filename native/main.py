@@ -1,25 +1,31 @@
 """Native PySide6 studio shell — a pixel-faithful port of the Angular frontend.
 
 Each plugin still runs in its own host process (``plugin_host.py``) which shows
-the plugin's real editor and plays audio straight out of the sound card.
+the plugin's real editor and plays audio straight out of the sound card. The
+host reports its editor window over stdout and the UI reparents that window into
+a floating panel inside the DAW (Windows only; other platforms keep the popup).
 """
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QAction, QCursor, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QHBoxLayout, QLineEdit, QMainWindow,
-    QSpinBox, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QSpinBox, QVBoxLayout, QWidget,
 )
 
 import host
 import keys
 import library
 import models
+import plugin_window
+import project
 import store as store_module
+import synth
 import theme
 import widgets
 
@@ -85,10 +91,18 @@ class MainWindow(QMainWindow):
         self._held_keys: dict[int, str] = {}
         self._pending_notes: dict[int, list[int]] = {}
         self._floaters: dict[str, FloatingWindow] = {}
+        self._plugin_windows: dict[int, plugin_window.PluginWindow] = {}
+        self._synth = synth.InternalSynth()
+        self._project_path: str | None = None
+        self._dirty = False
+        self._suppress_dirty = False
+        self._menus: dict[str, QMenu] = {}
 
         self._build_ui()
         self.setStyleSheet(theme.stylesheet())
         self._connect()
+        self._build_menus()
+        self._update_title()
         self._apply_layout()
         QApplication.instance().installEventFilter(self)
 
@@ -100,8 +114,10 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        outer.addWidget(widgets.TitleBar())
-        outer.addWidget(widgets.Toolbar(self.store))
+        self.titlebar = widgets.TitleBar()
+        outer.addWidget(self.titlebar)
+        self.toolbar = widgets.Toolbar(self.store)
+        outer.addWidget(self.toolbar)
 
         self.workspace = QWidget()
         self.workspace.setObjectName('workspace')
@@ -167,9 +183,13 @@ class MainWindow(QMainWindow):
     def _connect(self) -> None:
         self.store.panel_changed.connect(self._apply_layout)
         self.store.channel_note.connect(self._play_channel_note)
+        self.store.scheduled_note.connect(self._play_scheduled_note)
+        self.store.transport_changed.connect(self._on_transport_changed)
         self.store.open_plugin.connect(self._open_plugin_window)
         self.store.status_message.connect(self.status.set_message)
         self.store.selection_changed.connect(self._on_selection)
+        self.store.changed.connect(self._on_store_changed)
+        self.titlebar.menu_clicked.connect(self._show_menu)
 
     def _resize_mixer(self, dx: int) -> None:
         self.store.mixer_width = max(220, min(640, self.store.mixer_width - dx))
@@ -178,6 +198,255 @@ class MainWindow(QMainWindow):
     def _on_selection(self, index: int) -> None:
         for i, row in enumerate(self.rack_panel._rows):
             theme.set_prop(row, 'selected', i == index)
+
+    # -- menus / project ----------------------------------------------------
+    def _action(self, menu: QMenu, text: str, shortcut: str, slot,
+                checkable: bool = False) -> QAction:
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+            self.addAction(action)
+        action.setCheckable(checkable)
+        if checkable:
+            action.triggered.connect(slot)
+        else:
+            action.triggered.connect(lambda _checked=False, fn=slot: fn())
+        menu.addAction(action)
+        return action
+
+    def _build_menus(self) -> None:
+        file_menu = QMenu(self)
+        self._action(file_menu, 'New Project', 'Ctrl+N', self._new_project)
+        self._action(file_menu, 'Open Project…', 'Ctrl+O', self._open_project)
+        self._action(file_menu, 'Save Project', 'Ctrl+S', self._save_project)
+        self._action(file_menu, 'Save Project As…', 'Ctrl+Shift+S',
+                     self._save_project_as)
+        file_menu.addSeparator()
+        self._action(file_menu, 'Exit', 'Ctrl+Q', self.close)
+        self._menus['File'] = file_menu
+
+        edit_menu = QMenu(self)
+        self._action(edit_menu, 'Undo', 'Ctrl+Z', self.store.undo)
+        self._action(edit_menu, 'Redo', 'Ctrl+Y', self.store.redo)
+        alt_redo = QAction(self)
+        alt_redo.setShortcut(QKeySequence('Ctrl+Shift+Z'))
+        alt_redo.triggered.connect(self.store.redo)
+        self.addAction(alt_redo)
+        edit_menu.addSeparator()
+        self._action(edit_menu, 'Clear Channel Automation', '',
+                     self._clear_selected_automation)
+        self._auto_action = self._action(
+            edit_menu, 'Play Automation', '', self._toggle_automation, True)
+        self._auto_action.setChecked(self.store.automation_playback)
+        self._menus['Edit'] = edit_menu
+
+        add_menu = QMenu(self)
+        self._action(add_menu, 'New Pattern', 'Ctrl+Shift+P',
+                     self.store.add_pattern)
+        add_menu.addSeparator()
+        self._action(add_menu, 'Open Browser Plugins', '',
+                     lambda: self.browser._set_tab('plugins'))
+        self._menus['Add'] = add_menu
+
+        pattern_menu = QMenu(self)
+        pattern_menu.aboutToShow.connect(
+            lambda: self._fill_pattern_menu(pattern_menu))
+        self._menus['Pattern'] = pattern_menu
+
+        view_menu = QMenu(self)
+        for panel_id, label in (('channelRack', 'Channel Rack'),
+                                ('pianoRoll', 'Piano Roll'),
+                                ('playlist', 'Playlist'),
+                                ('mixer', 'Mixer')):
+            self._action(view_menu, f'Toggle {label}', '',
+                         lambda pid=panel_id: self.store.toggle_panel(pid))
+        self._menus['View'] = view_menu
+
+        options_menu = QMenu(self)
+        self._keys_action = self._action(
+            options_menu, 'Computer Keyboard Piano', '',
+            self._toggle_keyboard, True)
+        self._keys_action.setChecked(self.store.keyboard_piano)
+        self._menus['Options'] = options_menu
+
+        tools_menu = QMenu(self)
+        self._action(tools_menu, 'Stop All Notes', '', self._clear_host_midi)
+        self._action(tools_menu, 'Reset Mixer Levels', '', self._reset_mixer)
+        self._menus['Tools'] = tools_menu
+
+        help_menu = QMenu(self)
+        self._action(help_menu, 'About', '', self._about)
+        self._menus['Help'] = help_menu
+
+    def _fill_pattern_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        for number, name in self.store.pattern_list():
+            action = menu.addAction(f'{number}    {name}')
+            action.setCheckable(True)
+            action.setChecked(number == self.store.pattern_number)
+            action.triggered.connect(
+                lambda _=False, n=number: self.store.set_pattern(n))
+
+    def _show_menu(self, name: str, position: QPoint) -> None:
+        menu = self._menus.get(name)
+        if menu is not None:
+            menu.exec(position)
+
+    def _toggle_keyboard(self, checked: bool) -> None:
+        self.store.keyboard_piano = bool(checked)
+        self.store._emit_changed()
+
+    def _toggle_automation(self, checked: bool) -> None:
+        self.store.automation_playback = bool(checked)
+        self.store.status_message.emit(
+            'Automation playback ' + ('on' if checked else 'off'))
+
+    def _clear_selected_automation(self) -> None:
+        channel = self.store.selected
+        if channel is not None:
+            self.store.clear_automation(channel.id)
+
+    def _reset_mixer(self) -> None:
+        for channel in self.store.channels:
+            channel.volume = 78
+            channel.pan = 50
+        self.store.master_volume = 82
+        self.store._emit_changed()
+        self.store.status_message.emit('Mixer levels reset')
+
+    def _about(self) -> None:
+        QMessageBox.about(
+            self, 'FL Studio (Python Native)',
+            'A PySide6 DAW shell with dawdreamer plugin hosting.\n\n'
+            'Plugins run in isolated host processes and their editors are '
+            'embedded inside this window on Windows.')
+
+    def _update_title(self) -> None:
+        name = (os.path.basename(self._project_path)
+                if self._project_path else 'Untitled')
+        marker = ' *' if self._dirty else ''
+        self.setWindowTitle(
+            f'{name}{marker} — FL Studio (Python Native)')
+
+    def _on_store_changed(self) -> None:
+        if self._suppress_dirty:
+            return
+        if not self._dirty:
+            self._dirty = True
+            self._update_title()
+
+    def _stop_all_hosts(self) -> None:
+        self._synth.panic()
+        for pattern in self.store.patterns:
+            for channel in pattern.channels:
+                if channel.host is not None:
+                    channel.host.stop()
+                    channel.host = None
+        for window in list(self._plugin_windows.values()):
+            window.destroy_editor()
+        self._plugin_windows.clear()
+        self._pending_notes.clear()
+
+    def _emit_project_refresh(self) -> None:
+        self.store.changed.emit()
+        self.store.notes_changed.emit()
+        self.store.panel_changed.emit()
+        self.store.transport_changed.emit()
+        self.store.selection_changed.emit(self.store.selected_channel)
+
+    def _new_project(self) -> None:
+        self._stop_all_hosts()
+        self._suppress_dirty = True
+        try:
+            self.store.reset()
+        finally:
+            self._suppress_dirty = False
+        self._project_path = None
+        self._dirty = False
+        self._update_title()
+        self.store.status_message.emit('New project')
+
+    def _open_project(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Open Project', '',
+            'FL Studio Native (*.fsp);;JSON (*.json);;All Files (*)')
+        if not path:
+            return
+        try:
+            data = project.read(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, 'Open Project', str(exc))
+            return
+        self._stop_all_hosts()
+        self._suppress_dirty = True
+        try:
+            project.restore(self.store, data, preserve_hosts=False)
+            self.store.clear_history()
+        finally:
+            self._suppress_dirty = False
+        self._emit_project_refresh()
+        self._project_path = path
+        self._dirty = False
+        self._update_title()
+        self.store.status_message.emit(f'Opened {os.path.basename(path)}')
+
+    def _save_project(self) -> None:
+        if not self._project_path:
+            self._save_project_as()
+            return
+        try:
+            project.save(self.store, self._project_path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, 'Save Project', str(exc))
+            return
+        self._dirty = False
+        self._update_title()
+        self.store.status_message.emit(
+            f'Saved {os.path.basename(self._project_path)}')
+
+    def _save_project_as(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Save Project As', 'Untitled.fsp',
+            'FL Studio Native (*.fsp);;JSON (*.json);;All Files (*)')
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += '.fsp'
+        self._project_path = path
+        self._save_project()
+
+    # -- audio / plugin hosts ----------------------------------------------
+    def _play_scheduled_note(self, channel, label: str,
+                             duration: float, delay: float) -> None:
+        if channel is None:
+            return
+        midi = models.note_to_midi(label)
+        if channel.kind != 'plugin' or not channel.plugin_path:
+            self._synth.note_on(
+                midi, duration, delay, channel.name,
+                channel.volume, channel.pan, self.store.master_volume)
+            return
+        runner = self._ensure_host(channel)
+        if runner is not None and runner.conn is not None:
+            runner.note_on(midi, 100, duration, delay)
+        else:
+            self._pending_notes.setdefault(id(channel), []).append(
+                (midi, duration, delay))
+
+    def _on_transport_changed(self) -> None:
+        if not self.store.is_playing:
+            self._clear_host_midi()
+
+    def _clear_host_midi(self) -> None:
+        self._synth.panic()
+        seen: set[int] = set()
+        for pattern in self.store.patterns:
+            for channel in pattern.channels:
+                runner = channel.host
+                if runner is not None and id(runner) not in seen:
+                    runner.clear_midi()
+                    seen.add(id(runner))
+        self.store.status_message.emit('All notes cleared')
 
     # -- panel layout -------------------------------------------------------
     def _floating_set(self) -> set[str]:
@@ -341,14 +610,18 @@ class MainWindow(QMainWindow):
     def _play_channel_note(self, channel, label: str) -> None:
         if channel is None:
             return
-        if channel.kind != 'plugin' or not channel.plugin_path:
-            return
         midi = models.note_to_midi(label)
+        if channel.kind != 'plugin' or not channel.plugin_path:
+            self._synth.note_on(
+                midi, 0.8, 0.0, channel.name,
+                channel.volume, channel.pan, self.store.master_volume)
+            return
         runner = self._ensure_host(channel)
         if runner is not None and runner.conn is not None:
             runner.note_on(midi)
         else:
-            self._pending_notes.setdefault(id(channel), []).append(midi)
+            self._pending_notes.setdefault(id(channel), []).append(
+                (midi, None, 0.0))
 
     def _ensure_host(self, channel):
         if channel.host is not None:
@@ -361,6 +634,9 @@ class MainWindow(QMainWindow):
         channel.host = runner
         channel.status = 'loading…'
         runner.ready.connect(lambda c=channel, r=runner: self._on_host_ready(c, r))
+        runner.editor_ready.connect(
+            lambda hwnd, width, height, c=channel:
+            self._on_editor_ready(c, hwnd, width, height))
         runner.failed.connect(lambda message, c=channel: self._on_host_failed(c, message))
         runner.exited.connect(lambda c=channel: self._on_host_exited(c))
         return runner
@@ -368,21 +644,63 @@ class MainWindow(QMainWindow):
     def _on_host_ready(self, channel, runner) -> None:
         channel.status = 'live (editor open)'
         pending = self._pending_notes.pop(id(channel), [])
-        for midi in pending:
-            runner.note_on(midi)
+        for midi, duration, delay in pending:
+            if duration is None:
+                runner.note_on(midi)
+            else:
+                runner.note_on(midi, 100, duration, delay)
         self.store.status_message.emit(f'{channel.name} is live — play the keyboard')
 
     def _on_host_failed(self, channel, message: str) -> None:
         channel.status = f'error: {message[:60]}'
         self.store.status_message.emit(f'{channel.name}: {message}')
 
+    def _on_editor_ready(self, channel, hwnd: int, width: int, height: int) -> None:
+        window = self._plugin_windows.get(id(channel))
+        if window is None:
+            window = plugin_window.PluginWindow(
+                channel.name, hwnd, width, height,
+                parent=self.centralWidget())
+            window.closed.connect(
+                lambda c=channel: self.store.status_message.emit(
+                    f'{c.name} editor hidden'))
+            self._plugin_windows[id(channel)] = window
+            self._place_plugin_window(window)
+        else:
+            window.set_editor(hwnd, width, height)
+        window.show()
+        window.bring_to_front()
+        self.store.status_message.emit(f'{channel.name} editor ready')
+
+    def _place_plugin_window(self, window: plugin_window.PluginWindow) -> None:
+        parent = window.parentWidget()
+        if parent is None:
+            return
+        area = self.workspace.geometry()
+        x = area.x() + max(8, (area.width() - window.width()) // 2)
+        y = area.y() + max(8, (area.height() - window.height()) // 2)
+        max_x = max(0, parent.width() - window.width())
+        max_y = max(0, parent.height() - window.height())
+        window.move(max(0, min(x, max_x)), max(0, min(y, max_y)))
+
+    def _drop_plugin_window(self, channel) -> None:
+        window = self._plugin_windows.pop(id(channel), None)
+        if window is not None:
+            window.destroy_editor()
+
     def _on_host_exited(self, channel) -> None:
         channel.host = None
         channel.status = 'closed'
+        self._drop_plugin_window(channel)
         self.store.status_message.emit(f'{channel.name} host closed')
 
     def _open_plugin_window(self, channel) -> None:
         if channel is None or channel.kind != 'plugin':
+            return
+        window = self._plugin_windows.get(id(channel))
+        if window is not None:
+            window.show()
+            window.bring_to_front()
             return
         self.store.status_message.emit(f'Opening {channel.name}…')
         self._ensure_host(channel)
@@ -431,9 +749,18 @@ class MainWindow(QMainWindow):
         self._held_keys.clear()
 
     # -- lifecycle ----------------------------------------------------------
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        for window in self._plugin_windows.values():
+            if window.isVisible():
+                window.clamp_to_parent()
+
     def closeEvent(self, event) -> None:  # noqa: N802
         for widget in self._floaters.values():
             widget.hide()
+        for window in list(self._plugin_windows.values()):
+            window.hide()
+        self._plugin_windows.clear()
         for channel in self.store.channels:
             if channel.host is not None:
                 channel.host.stop()
@@ -441,6 +768,7 @@ class MainWindow(QMainWindow):
             for channel in pattern.channels:
                 if channel.host is not None:
                     channel.host.stop()
+        self._synth.stop()
         super().closeEvent(event)
 
 

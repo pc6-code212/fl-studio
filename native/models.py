@@ -55,6 +55,8 @@ class Channel:
     kind: str = 'synth'          # 'synth' | 'plugin'
     plugin_path: str = ''
     effects: list[str] = field(default_factory=list)
+    automation_volume: list[tuple[int, int]] = field(default_factory=list)
+    automation_pan: list[tuple[int, int]] = field(default_factory=list)
     host: Any = None
     status: str = ''
 

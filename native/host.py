@@ -17,6 +17,7 @@ NOTE_GATE = 1.2
 
 class HostRunner(QObject):
     ready = Signal()
+    editor_ready = Signal(int, int, int)
     failed = Signal(str)
     exited = Signal()
 
@@ -51,6 +52,12 @@ class HostRunner(QObject):
                     self.failed.emit(str(exc))
                     continue
                 self.ready.emit()
+            elif line.startswith('EDITOR '):
+                try:
+                    _, hwnd, width, height = line.split()
+                    self.editor_ready.emit(int(hwnd), int(width), int(height))
+                except ValueError:
+                    continue
             elif line.startswith('ERROR '):
                 self.failed.emit(line[len('ERROR '):])
 
@@ -58,13 +65,18 @@ class HostRunner(QObject):
         self.conn = None
         self.exited.emit()
 
-    def note_on(self, note: int, velocity: int = 100) -> None:
+    def note_on(self, note: int, velocity: int = 100,
+                duration: float = NOTE_GATE, delay: float = 0.0) -> None:
         if self.conn is not None:
-            self.conn.note_on(note, velocity, NOTE_GATE)
+            self.conn.note_on(note, velocity, duration, delay)
 
     def note_off(self, note: int) -> None:
         if self.conn is not None:
             self.conn.note_off(note)
+
+    def clear_midi(self) -> None:
+        if self.conn is not None:
+            self.conn.clear_midi()
 
     def stop(self) -> None:
         if self.conn is not None:

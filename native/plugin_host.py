@@ -22,6 +22,7 @@ import numpy as np
 import dawdreamer as daw
 
 import audio_out
+import embed
 import ipc
 
 SAMPLE_RATE = 44100
@@ -51,9 +52,16 @@ class HostState:
             note = int(message.get('note', 60)) & 0x7F
             velocity = max(1, min(127, int(message.get('velocity', 100))))
             duration = max(0.05, min(16.0, float(message.get('duration', 0.8))))
+            delay = max(0.0, min(4.0, float(message.get('delay', 0.0))))
             with self.lock:
-                start = self.render_time
+                start = self.render_time + delay
                 self.plugin.add_midi_note(note, velocity, start, duration)
+        elif kind == 'clear_midi':
+            with self.lock:
+                try:
+                    self.plugin.clear_midi()
+                except Exception:  # noqa: BLE001
+                    pass
         elif kind == 'param':
             index = int(message.get('index', -1))
             value = float(message.get('value', 0.0))
@@ -98,6 +106,18 @@ class HostState:
                 time.sleep(0.002)
 
 
+def _report_editor(timeout: float = 15.0) -> None:
+    """Tell the UI where our editor window is so it can be embedded."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        hwnd = embed.find_editor_window(os.getpid())
+        if hwnd:
+            width, height = embed.client_size(hwnd)
+            print(f'EDITOR {hwnd} {width} {height}', flush=True)
+            return
+        time.sleep(0.05)
+
+
 def _build_engine(plugin_path: str, role: str):
     engine = daw.RenderEngine(SAMPLE_RATE, ENGINE_BLOCK)
     plugin = engine.make_plugin_processor('plugin', plugin_path)
@@ -140,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
     threading.Thread(target=state.render_loop, daemon=True).start()
 
     print(f'READY {port}', flush=True)
+
+    threading.Thread(target=_report_editor, daemon=True).start()
 
     exit_code = 0
     try:
