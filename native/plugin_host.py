@@ -27,9 +27,10 @@ import embed
 import ipc
 
 SAMPLE_RATE = 44100
-ENGINE_BLOCK = 512
-RENDER_BLOCK = 0.01      # seconds rendered per loop pass
-RENDER_LEAD = 0.045       # how far ahead of the sound card we render
+ENGINE_BLOCK = 256
+RENDER_BLOCK = ENGINE_BLOCK / SAMPLE_RATE  # dawdreamer renders whole blocks
+RENDER_LEAD = 0.02        # how far ahead of the sound card we render
+MAX_CATCHUP = 0.08        # never render a giant burst after a stall
 
 
 class HostState:
@@ -42,6 +43,12 @@ class HostState:
         self.role = role
         self.lock = threading.Lock()
         self.render_time = 0.0
+        # Absolute end (seconds) of the last note still to be rendered. While
+        # the timeline is shorter than this, notes are still sounding; once we
+        # pass it the timeline can be rewound so every note starts near 0.
+        self._active_until = 0.0
+        # Samples of the current render that have already been written out.
+        self._previous = 0
         self.running = True
         self.editor_hwnd = 0
         self._server: ipc.CommandServer | None = None
@@ -58,14 +65,30 @@ class HostState:
             duration = max(0.05, min(16.0, float(message.get('duration', 0.8))))
             delay = max(0.0, min(4.0, float(message.get('delay', 0.0))))
             with self.lock:
-                start = self.render_time + delay
+                # Rewind the timeline when nothing is sounding so a new note
+                # starts near 0. Otherwise a long session would force every
+                # render() to re-emit an ever-growing history (dawdreamer always
+                # renders from time 0) and the host would fall further behind.
+                now = self.render_time
+                if now >= self._active_until:
+                    try:
+                        self.plugin.clear_midi()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.render_time = 0.0
+                    self._previous = 0
+                    self._active_until = 0.0
+                    now = 0.0
+                start = now + delay
                 self.plugin.add_midi_note(note, velocity, start, duration)
+                self._active_until = max(self._active_until, start + duration)
         elif kind == 'clear_midi':
             with self.lock:
                 try:
                     self.plugin.clear_midi()
                 except Exception:  # noqa: BLE001
                     pass
+                self._active_until = self.render_time
         elif kind == 'param':
             index = int(message.get('index', -1))
             value = float(message.get('value', 0.0))
@@ -86,40 +109,72 @@ class HostState:
         # voiced with a short fixed gate instead.
 
     # -- audio ---------------------------------------------------------------
+    def _render_pass(self):
+        """Render one block of the current timeline.
+
+        dawdreamer's ``render(duration)`` always starts again from time 0 and
+        ``get_audio()`` returns that whole render, so we ask for the whole
+        timeline up to the next block and slice off the part already emitted.
+        """
+        with self.lock:
+            target = self.render_time + RENDER_BLOCK
+            try:
+                self.engine.render(target)
+                audio = np.asarray(self.engine.get_audio(), dtype=np.float32)
+            except Exception as exc:  # noqa: BLE001
+                print(f'ERROR audio: {exc}', flush=True)
+                self.running = False
+                return None
+            total = audio.shape[1] if audio.ndim == 2 else 0
+            if total <= self._previous:
+                self.render_time = target
+                return None
+            chunk = np.asarray(audio[:, self._previous:total], dtype=np.float32)
+            self._previous = total
+            self.render_time = target
+        if chunk.shape[0] == 1:
+            chunk = np.vstack([chunk[0], chunk[0]])
+        return np.ascontiguousarray(chunk[:2].T)
+
     def render_loop(self) -> None:
-        frames = int(RENDER_BLOCK * SAMPLE_RATE)
+        frames = ENGINE_BLOCK
         started = time.monotonic()
-        previous = 0
         while self.running:
             if self.ring is not None and self.ring.free() < frames:
-                time.sleep(0.002)
+                time.sleep(0.001)
+                continue
+            with self.lock:
+                idle = self.render_time >= self._active_until
+            if idle:
+                # No scheduled audio: rewind the timeline and stop rendering so
+                # silence costs nothing and the next note starts fresh.
+                with self.lock:
+                    if self.render_time >= self._active_until and self._previous:
+                        self.render_time = 0.0
+                        self._previous = 0
+                        self._active_until = 0.0
+                        try:
+                            self.plugin.clear_midi()
+                        except Exception:  # noqa: BLE001
+                            pass
+                time.sleep(0.001)
                 continue
             elapsed = time.monotonic() - started
+            if elapsed > self.render_time + MAX_CATCHUP:
+                # A slow first render (plugin warm-up) or an editor stall must
+                # not dump a huge burst into the ring; re-anchor the clock.
+                started = time.monotonic() - self.render_time
+                elapsed = self.render_time
             if self.render_time < elapsed + RENDER_LEAD:
-                try:
-                    with self.lock:
-                        target = self.render_time + RENDER_BLOCK
-                        self.engine.render(target)
-                        audio = self.engine.get_audio()
-                        self.render_time = target
-                except Exception as exc:  # noqa: BLE001
-                    print(f'ERROR audio: {exc}', flush=True)
-                    self.running = False
-                    return
-                total = audio.shape[1]
-                if total <= previous:
+                block = self._render_pass()
+                if block is None or len(block) == 0:
                     continue
-                chunk = np.asarray(audio[:, previous:total], dtype=np.float32)
-                previous = total
-                if chunk.shape[0] == 1:
-                    chunk = np.vstack([chunk[0], chunk[0]])
-                block = chunk[:2].T
                 if self.ring is not None:
                     self.ring.write(block)
                 elif self.output is not None:
                     self.output.push(block)
             else:
-                time.sleep(0.002)
+                time.sleep(0.001)
 
 
 def _report_editor(state: HostState, container, timeout: float = 15.0,

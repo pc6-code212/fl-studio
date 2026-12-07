@@ -8,6 +8,8 @@ browser — the audio goes straight to the selected output device.
 from __future__ import annotations
 
 import collections
+import ctypes
+import sys
 import threading
 
 import numpy as np
@@ -16,6 +18,15 @@ try:  # sounddevice is only needed by the host processes
     import sounddevice as sd
 except Exception:  # pragma: no cover - keeps the UI importable without it
     sd = None
+
+if sys.platform.startswith('win'):
+    # Default Windows timer granularity is ~15.6 ms, so tiny render-loop sleeps
+    # would stall in bursts and starve the shared audio rings. 1 ms keeps the
+    # producer/consumer loops ticking smoothly.
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class AudioOutput:

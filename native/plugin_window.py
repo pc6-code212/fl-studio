@@ -126,9 +126,23 @@ class PluginWindow(QFrame):
         parent = self.parentWidget()
         if parent is None:
             return
-        max_x = max(0, parent.width() - self.width())
-        max_y = max(0, parent.height() - self.height())
-        self.move(max(0, min(pos.x(), max_x)), max(0, min(pos.y(), max_y())))
+        limit_x = parent.width() - self.width()
+        limit_y = parent.height() - self.height()
+        if limit_x < 0:
+            limit_x = 0
+        if limit_y < 0:
+            limit_y = 0
+        x = pos.x()
+        y = pos.y()
+        if x < 0:
+            x = 0
+        elif x > limit_x:
+            x = limit_x
+        if y < 0:
+            y = 0
+        elif y > limit_y:
+            y = limit_y
+        self.move(x, y)
 
     # -- lifecycle ----------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802

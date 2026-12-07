@@ -20,10 +20,10 @@ import audio_out
 import synth
 
 SAMPLE_RATE = 44100
-OUTPUT_BLOCK = 512
-RENDER_LEAD = 0.03
-MAX_LATENCY = 0.08
-MAX_CATCHUP = 0.08
+OUTPUT_BLOCK = 256
+RENDER_LEAD = 0.015
+MAX_LATENCY = 0.05
+MAX_CATCHUP = 0.05
 
 
 class _Source:
@@ -32,6 +32,7 @@ class _Source:
         self.owned = owned
         self.gain = 1.0
         self.pan = 0.5
+        self.starved = 0
 
 
 class AudioEngine:
@@ -125,6 +126,21 @@ class AudioEngine:
             for source in self._sources.values():
                 source.ring.skip(source.ring.available())
 
+    def stats(self) -> dict:
+        with self._lock:
+            backlogs = [source.ring.available()
+                        for source in self._sources.values()]
+            starved = sum(source.starved for source in self._sources.values())
+            output = self._output
+            return {
+                'running': self._running,
+                'underruns': output.underruns if output is not None else -1,
+                'sources': len(self._sources),
+                'backlog_max': max(backlogs, default=0),
+                'backlog_total': sum(backlogs),
+                'starved': starved,
+            }
+
     # -- rendering ----------------------------------------------------------
     def _render_loop(self) -> None:
         started = time.monotonic()
@@ -139,7 +155,7 @@ class AudioEngine:
                     self._output.push(block)
                 self._rendered += frames / SAMPLE_RATE
             if self._rendered >= goal:
-                time.sleep(0.002)
+                time.sleep(0.001)
 
     def _render(self, frames: int) -> np.ndarray:
         with self._lock:
@@ -152,6 +168,7 @@ class AudioEngine:
                     ring.skip(backlog - limit)
                 data = ring.read(frames)
                 if not len(data):
+                    source.starved += 1
                     continue
                 count = len(data)
                 pan = source.pan

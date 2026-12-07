@@ -55,6 +55,8 @@ def main() -> int:
             )
         elif kind == 'panic':
             engine.panic()
+        elif kind == 'stats':
+            print(f'STATS {engine.stats()}', flush=True)
         elif kind == 'quit':
             quit_event.set()
 
