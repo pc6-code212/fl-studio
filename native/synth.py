@@ -12,7 +12,7 @@ import threading
 
 import numpy as np
 
-SAMPLE_RATE = 44100
+SAMPLE_RATE = 48000
 
 
 def _midi_freq(note: int) -> float:

@@ -26,10 +26,10 @@ import audio_out
 import embed
 import ipc
 
-SAMPLE_RATE = 44100
+SAMPLE_RATE = 48000
 ENGINE_BLOCK = 256
 RENDER_BLOCK = ENGINE_BLOCK / SAMPLE_RATE  # dawdreamer renders whole blocks
-RENDER_LEAD = 0.02        # how far ahead of the sound card we render
+RENDER_LEAD = 0.012       # how far ahead of the sound card we render
 MAX_CATCHUP = 0.08        # never render a giant burst after a stall
 # dawdreamer's render() always regenerates the timeline from time 0, so every
 # call costs O(timeline length). Rendering one block at a time made playback get

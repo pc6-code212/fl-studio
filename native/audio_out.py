@@ -29,12 +29,32 @@ if sys.platform.startswith('win'):
         pass
 
 
+def pick_low_latency_device(hostapis) -> int | None:
+    """Return the WASAPI default output device, or None if unavailable.
+
+    PortAudio's default device on Windows is the MME mapper (~90-180 ms of
+    latency), which makes keyboard playing feel delayed. WASAPI's default
+    output is ~3 ms, so prefer it when present.
+    """
+    for api in hostapis:
+        if 'WASAPI' in str(api.get('name', '')):
+            device = api.get('default_output_device', -1)
+            if device is not None and int(device) >= 0:
+                return int(device)
+    return None
+
+
 class AudioOutput:
-    def __init__(self, samplerate: int = 44100, channels: int = 2,
+    def __init__(self, samplerate: int = 48000, channels: int = 2,
                  blocksize: int = 512, device=None):
         self.samplerate = samplerate
         self.channels = channels
         self.blocksize = blocksize
+        if device is None and sd is not None:
+            try:
+                device = pick_low_latency_device(sd.query_hostapis())
+            except Exception:  # noqa: BLE001
+                device = None
         self.device = device
         self._queue: collections.deque[np.ndarray] = collections.deque()
         self._lock = threading.Lock()
@@ -45,15 +65,28 @@ class AudioOutput:
     def start(self) -> None:
         if sd is None:
             raise RuntimeError('sounddevice is not installed')
-        self._stream = sd.OutputStream(
-            samplerate=self.samplerate,
-            channels=self.channels,
-            dtype='float32',
-            blocksize=self.blocksize,
-            device=self.device,
-            callback=self._callback,
-        )
-        self._stream.start()
+        try:
+            self._stream = sd.OutputStream(
+                samplerate=self.samplerate,
+                channels=self.channels,
+                dtype='float32',
+                blocksize=self.blocksize,
+                latency='low',
+                device=self.device,
+                callback=self._callback,
+            )
+            self._stream.start()
+        except Exception:
+            # Fall back to the system default device if the low-latency one
+            # cannot be opened (e.g. WASAPI exclusive device in use).
+            self._stream = sd.OutputStream(
+                samplerate=self.samplerate,
+                channels=self.channels,
+                dtype='float32',
+                blocksize=self.blocksize,
+                callback=self._callback,
+            )
+            self._stream.start()
 
     def push(self, frames: np.ndarray) -> None:
         """Queue a stereo block shaped ``(frames, channels)`` as float32."""

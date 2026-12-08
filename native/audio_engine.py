@@ -19,10 +19,10 @@ import audio_bridge
 import audio_out
 import synth
 
-SAMPLE_RATE = 44100
+SAMPLE_RATE = 48000
 OUTPUT_BLOCK = 256
-RENDER_LEAD = 0.015
-MAX_LATENCY = 0.05
+RENDER_LEAD = 0.010
+MAX_LATENCY = 0.035
 MAX_CATCHUP = 0.05
 
 

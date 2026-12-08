@@ -41,6 +41,23 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(keys.note_name(61), 'C#4')
 
 
+class AudioDeviceTest(unittest.TestCase):
+    """The engine must avoid MME's ~90-180 ms latency for playable keyboards."""
+
+    def test_prefers_wasapi_default(self):
+        apis = [{'name': 'MME', 'default_output_device': 1},
+                {'name': 'Windows WASAPI', 'default_output_device': 8}]
+        self.assertEqual(audio_out.pick_low_latency_device(apis), 8)
+
+    def test_none_without_wasapi(self):
+        apis = [{'name': 'MME', 'default_output_device': 1}]
+        self.assertIsNone(audio_out.pick_low_latency_device(apis))
+
+    def test_none_when_wasapi_has_no_output(self):
+        apis = [{'name': 'Windows WASAPI', 'default_output_device': -1}]
+        self.assertIsNone(audio_out.pick_low_latency_device(apis))
+
+
 class FocusGuardTest(unittest.TestCase):
     """The DAW must reclaim keyboard focus stolen by an embedded editor."""
 

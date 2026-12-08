@@ -1,12 +1,25 @@
 @echo off
-title FL Studio (Python Native)
+setlocal
+title FL Studio (C++ / JUCE)
 set "ROOT=%~dp0"
-set "PY=%ROOT%native\venv313\Scripts\python.exe"
-if not exist "%PY%" (
-  echo Missing native\venv313. Create it with Python 3.13 and install native\requirements.txt.
-  echo See README.md for setup.
+set "EXE=%ROOT%cpp\build\DawnDAW_artefacts\Release\Dawn DAW.exe"
+
+if not exist "%EXE%" (
+  echo First run: building Dawn DAW, this can take a few minutes...
+  call "%ROOT%cpp\build.bat"
+  if errorlevel 1 (
+    echo.
+    echo Build failed. See the messages above.
+    pause
+    exit /b 1
+  )
+)
+
+if not exist "%EXE%" (
+  echo Missing executable: "%EXE%"
   pause
   exit /b 1
 )
-"%PY%" "%ROOT%native\main.py"
-if errorlevel 1 pause
+
+start "" "%EXE%"
+endlocal
