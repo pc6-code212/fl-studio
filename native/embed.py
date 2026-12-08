@@ -18,6 +18,8 @@ if IS_WINDOWS:
     _user32 = ctypes.windll.user32
 
     GWL_STYLE = -16
+    GWL_EXSTYLE = -20
+    WS_EX_NOACTIVATE = 0x08000000
     WS_CHILD = 0x40000000
     WS_POPUP = 0x80000000
     WS_CAPTION = 0x00C00000
@@ -137,8 +139,11 @@ class ContainerWindow:
         wc.hInstance = instance
         wc.lpszClassName = class_name
         _user32.RegisterClassW(ctypes.byref(wc))
+        # WS_EX_NOACTIVATE keeps the embedded plugin from becoming the
+        # foreground window, so clicking its controls (e.g. a preset dropdown)
+        # never steals the computer keyboard from the DAW.
         self.hwnd = int(_user32.CreateWindowExW(
-            0, class_name, title, WS_OVERLAPPEDWINDOW,
+            WS_EX_NOACTIVATE, class_name, title, WS_OVERLAPPEDWINDOW,
             0, 0, max(1, int(width)), max(1, int(height)),
             None, None, instance, None) or 0)
 
@@ -164,6 +169,9 @@ class ContainerWindow:
                    | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
         style |= WS_CHILD
         _user32.SetWindowLongPtrW(editor, GWL_STYLE, style)
+        ex_style = _user32.GetWindowLongPtrW(editor, GWL_EXSTYLE)
+        _user32.SetWindowLongPtrW(editor, GWL_EXSTYLE,
+                                  ex_style | WS_EX_NOACTIVATE)
         _user32.SetParent(editor, self.hwnd)
         self._editor = editor
         width, height = client_size(self.hwnd)

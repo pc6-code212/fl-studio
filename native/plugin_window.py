@@ -71,6 +71,11 @@ class PluginWindow(QFrame):
         self._header.installEventFilter(self)
         self.set_editor(hwnd, width, height)
 
+    @property
+    def editor_hwnd(self) -> int:
+        """Native handle of the embedded (foreign-process) editor container."""
+        return self._hwnd
+
     # -- editor -------------------------------------------------------------
     def set_editor(self, hwnd: int, width: int, height: int) -> None:
         self.release()

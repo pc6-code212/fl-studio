@@ -31,6 +31,11 @@ ENGINE_BLOCK = 256
 RENDER_BLOCK = ENGINE_BLOCK / SAMPLE_RATE  # dawdreamer renders whole blocks
 RENDER_LEAD = 0.02        # how far ahead of the sound card we render
 MAX_CATCHUP = 0.08        # never render a giant burst after a stall
+# dawdreamer's render() always regenerates the timeline from time 0, so every
+# call costs O(timeline length). Rendering one block at a time made playback get
+# slower the longer it ran; instead render ahead in chunks and stream from cache.
+RENDER_CHUNK = 0.5        # seconds of timeline to regenerate per render() call
+FAULT_LOG_INTERVAL = 0.5  # throttle repeated render-fault messages
 
 
 class HostState:
@@ -49,6 +54,11 @@ class HostState:
         self._active_until = 0.0
         # Samples of the current render that have already been written out.
         self._previous = 0
+        # Cached audio for the current timeline (regenerated in chunks because
+        # render() cannot render incrementally).
+        self._cache = None
+        self._cache_until = 0.0
+        self._last_fault = 0.0
         self.running = True
         self.editor_hwnd = 0
         self._server: ipc.CommandServer | None = None
@@ -78,7 +88,14 @@ class HostState:
                     self.render_time = 0.0
                     self._previous = 0
                     self._active_until = 0.0
+                    self._cache = None
+                    self._cache_until = 0.0
                     now = 0.0
+                else:
+                    # A new note changes the timeline, so the cached tail is no
+                    # longer valid; the next pass regenerates it.
+                    self._cache = None
+                    self._cache_until = 0.0
                 start = now + delay
                 self.plugin.add_midi_note(note, velocity, start, duration)
                 self._active_until = max(self._active_until, start + duration)
@@ -89,6 +106,8 @@ class HostState:
                 except Exception:  # noqa: BLE001
                     pass
                 self._active_until = self.render_time
+                self._cache = None
+                self._cache_until = 0.0
         elif kind == 'param':
             index = int(message.get('index', -1))
             value = float(message.get('value', 0.0))
@@ -97,6 +116,10 @@ class HostState:
                     self.plugin.set_parameter(index, value)
                 except Exception:  # noqa: BLE001
                     pass
+                # The parameter only affects audio produced by the next render,
+                # so drop the cached tail instead of streaming stale samples.
+                self._cache = None
+                self._cache_until = 0.0
         elif kind == 'quit':
             self.running = False
             if self.editor_hwnd and embed.is_valid(self.editor_hwnd):
@@ -110,28 +133,55 @@ class HostState:
 
     # -- audio ---------------------------------------------------------------
     def _render_pass(self):
-        """Render one block of the current timeline.
+        """Return the next block of audio for the current timeline.
 
         dawdreamer's ``render(duration)`` always starts again from time 0 and
-        ``get_audio()`` returns that whole render, so we ask for the whole
-        timeline up to the next block and slice off the part already emitted.
+        ``get_audio()`` returns that whole render. Regenerating the whole
+        timeline for every 256-sample block made playback progressively slower,
+        so we regenerate ahead in ``RENDER_CHUNK`` steps and stream the cached
+        samples between renders.
         """
         with self.lock:
-            target = self.render_time + RENDER_BLOCK
-            try:
-                self.engine.render(target)
-                audio = np.asarray(self.engine.get_audio(), dtype=np.float32)
-            except Exception as exc:  # noqa: BLE001
-                print(f'ERROR audio: {exc}', flush=True)
-                self.running = False
-                return None
+            block_end = self.render_time + RENDER_BLOCK
+            # Render up to the next block, and a little further so subsequent
+            # blocks can be served from cache. Never render past the last note.
+            want = max(block_end, self._cache_until + RENDER_CHUNK)
+            if self._active_until > 0.0:
+                want = min(want, max(block_end, self._active_until))
+            if self._cache is None or self._cache_until < block_end:
+                try:
+                    self.engine.render(want)
+                    audio = np.asarray(self.engine.get_audio(), dtype=np.float32)
+                except Exception as exc:  # noqa: BLE001
+                    # Loading a preset in the embedded editor mutates the plugin
+                    # on JUCE's message thread; a render can throw if the two
+                    # overlap. Recover instead of killing the render thread,
+                    # otherwise audio stays silent until the host is restarted.
+                    now = time.monotonic()
+                    if now - self._last_fault >= FAULT_LOG_INTERVAL:
+                        self._last_fault = now
+                        print(f'ERROR audio: {exc}', flush=True)
+                    self._cache = None
+                    self._cache_until = 0.0
+                    self.render_time = 0.0
+                    self._previous = 0
+                    self._active_until = 0.0
+                    try:
+                        self.plugin.clear_midi()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return None
+                self._cache = audio
+                self._cache_until = want
+            audio = self._cache
             total = audio.shape[1] if audio.ndim == 2 else 0
-            if total <= self._previous:
-                self.render_time = target
+            end = min(total, self._previous + ENGINE_BLOCK)
+            if end <= self._previous:
+                self.render_time = block_end
                 return None
-            chunk = np.asarray(audio[:, self._previous:total], dtype=np.float32)
-            self._previous = total
-            self.render_time = target
+            chunk = np.asarray(audio[:, self._previous:end], dtype=np.float32)
+            self._previous = end
+            self.render_time = end / SAMPLE_RATE
         if chunk.shape[0] == 1:
             chunk = np.vstack([chunk[0], chunk[0]])
         return np.ascontiguousarray(chunk[:2].T)
@@ -153,6 +203,8 @@ class HostState:
                         self.render_time = 0.0
                         self._previous = 0
                         self._active_until = 0.0
+                        self._cache = None
+                        self._cache_until = 0.0
                         try:
                             self.plugin.clear_midi()
                         except Exception:  # noqa: BLE001

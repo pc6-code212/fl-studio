@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 
 import audio_out
+import embed
+import focus_guard
 import ipc
 import keys
 import library
@@ -39,6 +41,27 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(keys.note_name(61), 'C#4')
 
 
+class FocusGuardTest(unittest.TestCase):
+    """The DAW must reclaim keyboard focus stolen by an embedded editor."""
+
+    def test_restores_when_foreign_editor_holds_focus(self):
+        self.assertTrue(focus_guard.should_restore(
+            fg_pid=100, focus_pid=200, our_pid=100))
+
+    def test_ignores_plugin_popup_menu(self):
+        # A preset dropdown is its own foreground window; leave it alone.
+        self.assertFalse(focus_guard.should_restore(
+            fg_pid=200, focus_pid=200, our_pid=100))
+
+    def test_ignores_normal_daw_focus(self):
+        self.assertFalse(focus_guard.should_restore(
+            fg_pid=100, focus_pid=100, our_pid=100))
+
+    def test_ignores_missing_focus(self):
+        self.assertFalse(focus_guard.should_restore(
+            fg_pid=100, focus_pid=0, our_pid=100))
+
+
 class LibraryTest(unittest.TestCase):
     def test_bundled_plugins_are_discovered(self):
         plugins = library.scan()
@@ -48,6 +71,37 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(dexed.category, 'instrument')
         self.assertTrue(os.path.exists(dexed.path))
         self.assertTrue(any(plugin.category == 'effect' for plugin in plugins))
+
+
+@unittest.skipUnless(embed.IS_WINDOWS, 'Windows-only Win32 behaviour')
+class EmbedFocusTest(unittest.TestCase):
+    """The embedded editor must never take keyboard focus from the DAW.
+
+    Otherwise, after using the plugin's own preset dropdown the computer
+    keyboard sends notes to the plugin instead of the DAW.
+    """
+
+    def test_container_is_created_non_activating(self):
+        window = embed.ContainerWindow()
+        try:
+            self.assertTrue(window.hwnd)
+            ex_style = int(embed._user32.GetWindowLongPtrW(
+                window.hwnd, embed.GWL_EXSTYLE))
+            self.assertTrue(ex_style & embed.WS_EX_NOACTIVATE)
+        finally:
+            window.close()
+
+    def test_adopted_editor_is_made_non_activating(self):
+        container = embed.ContainerWindow()
+        editor = embed.ContainerWindow('stand-in editor')
+        try:
+            self.assertTrue(container.adopt(editor.hwnd))
+            ex_style = int(embed._user32.GetWindowLongPtrW(
+                editor.hwnd, embed.GWL_EXSTYLE))
+            self.assertTrue(ex_style & embed.WS_EX_NOACTIVATE)
+        finally:
+            editor.close()
+            container.close()
 
 
 class AudioRingTest(unittest.TestCase):
@@ -114,9 +168,15 @@ class _FakeEngine:
         self.plugin = plugin
         self.sr = sr
         self._audio = np.zeros((1, 0), dtype=np.float32)
+        self.render_calls = 0
+        self.fail_next = 0
 
     def render(self, duration):
         self.assert_positive(duration)
+        self.render_calls += 1
+        if self.fail_next:
+            self.fail_next -= 1
+            raise RuntimeError('simulated preset-load race')
         n = max(0, int(round(duration * self.sr)))
         audio = np.zeros((1, n), dtype=np.float32)
         for note, start, dur in self.plugin.notes:
@@ -184,6 +244,43 @@ class PluginHostRenderTest(unittest.TestCase):
         self.assertAlmostEqual(state.render_time, 0.1)
         self.assertEqual(plugin.notes, [(67, 0.1, 0.5)])
         self.assertAlmostEqual(state._active_until, 0.6)
+
+    def test_render_fault_recovers_instead_of_stopping(self):
+        # Loading a preset in the embedded editor can make the next render
+        # throw. The host must keep running so the next note still plays.
+        state, _plugin, engine = self._state()
+        state.handle({'type': 'note_on', 'note': 60, 'velocity': 100,
+                      'duration': 1.0})
+        engine.fail_next = 1
+
+        self.assertIsNone(state._render_pass())
+        self.assertTrue(state.running)
+        self.assertEqual(state.render_time, 0.0)
+        self.assertEqual(state._previous, 0)
+        self.assertEqual(state._active_until, 0.0)
+
+        state.handle({'type': 'note_on', 'note': 64, 'velocity': 100,
+                      'duration': 1.0})
+        block = state._render_pass()
+        self.assertIsNotNone(block)
+        self.assertGreater(len(block), 0)
+        self.assertTrue(np.all(block > 0))
+
+    def test_render_is_batched_not_per_block(self):
+        # Regression: rendering the whole timeline for every 256-sample block
+        # made playback slower the longer it ran. A 2s note should need only a
+        # handful of renders, not one per block (~344).
+        state, _plugin, engine = self._state()
+        state.handle({'type': 'note_on', 'note': 60, 'velocity': 100,
+                      'duration': 2.0})
+
+        blocks = 0
+        while state.render_time < 2.0 and blocks < 2000:
+            state._render_pass()
+            blocks += 1
+
+        self.assertGreater(blocks, 100)
+        self.assertLessEqual(engine.render_calls, 10)
 
     def test_clear_midi_ends_active_window(self):
         state, plugin, _engine = self._state()

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import audio_client
+import focus_guard
 import host
 import keys
 import library
@@ -106,6 +107,14 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._apply_layout()
         QApplication.instance().installEventFilter(self)
+        self._focus_guard = focus_guard.FocusGuard(
+            self,
+            active=lambda: any(w.isVisible()
+                               for w in self._plugin_windows.values()),
+            foreign_windows=lambda: [w.editor_hwnd
+                                     for w in self._plugin_windows.values()
+                                     if w.isVisible()],
+            on_restore=self._grab_keyboard_focus)
 
     # -- construction -------------------------------------------------------
     def _build_ui(self) -> None:
@@ -773,6 +782,12 @@ class MainWindow(QMainWindow):
                 self.store.release_label(label)
                 return True
         return False
+
+    def _grab_keyboard_focus(self) -> None:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QSpinBox, QLineEdit, QComboBox)):
+            return
+        self.setFocus()
 
     def _release_all_keys(self) -> None:
         for label in list(self._held_keys.values()):
