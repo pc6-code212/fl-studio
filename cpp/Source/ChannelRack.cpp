@@ -1,117 +1,171 @@
 #include "ChannelRack.h"
-#include "AudioEngine.h"
 
-namespace
+ChannelRack::ChannelRack (StudioState& s)
+    : DawnPanel ("Channel Rack", "Pattern 1"), state (s)
 {
-    class ChannelListModel : public juce::ListBoxModel
+    showHeaderButtons (true, false);
+    showCloseButton (true);
+    state.addChangeListener (this);
+    startTimerHz (30);
+}
+
+ChannelRack::~ChannelRack()
+{
+    stopTimer();
+    state.removeChangeListener (this);
+}
+
+ChannelRack::Geom ChannelRack::computeGeom() const
+{
+    Geom g;
+    g.content = getLocalBounds().withTrimmedTop (30).reduced (6);
+    g.content.removeFromTop (16); // ruler
+
+    const int n = juce::jmax (1, (int) state.channels.size());
+    g.rowH = juce::jlimit (22, 40, g.content.getHeight() / n);
+    g.controlW = juce::jlimit (110, 170, g.content.getWidth() / 2);
+    g.stepStart = g.content.getX() + g.controlW + 8;
+    const int avail = g.content.getRight() - g.stepStart - 2;
+    g.stepW = juce::jmax (8, avail / 16);
+    g.rowsY = g.content.getY();
+
+    if (state.playing)
     {
-    public:
-        explicit ChannelListModel(ChannelRack& ownerToUse) : owner(ownerToUse) {}
+        const double beatsPerSec = state.bpm / 60.0;
+        const double stepPerSec = beatsPerSec * 4.0; // 16th notes
+        const double t = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        g.playhead = (int) (std::fmod (t * stepPerSec, 16.0));
+    }
+    return g;
+}
 
-        int getNumRows() override { return owner.getChannels().size(); }
+void ChannelRack::timerCallback()
+{
+    if (state.playing)
+        repaint();
+}
 
-        void paintListBoxItem(int rowNumber, juce::Graphics& g,
-                              int width, int height, bool rowIsSelected) override
+void ChannelRack::paintBody (juce::Graphics& g, juce::Rectangle<int>)
+{
+    auto geom = computeGeom();
+    auto content = geom.content;
+
+    // step ruler
+    auto ruler = content.withY (content.getY() - 16).withHeight (16);
+    g.setFont (DawnTheme::font (9.0f, true));
+    for (int s = 0; s < 16; s += 4)
+    {
+        auto cell = juce::Rectangle<int> (geom.stepStart + s * geom.stepW, ruler.getY(),
+                                          geom.stepW * 4, ruler.getHeight());
+        g.setColour (DawnTheme::accent);
+        g.drawText (juce::String (s + 1), cell, juce::Justification::centredLeft);
+    }
+
+    // playhead column (behind rows)
+    if (geom.playhead >= 0)
+    {
+        g.setColour (DawnTheme::accent.withAlpha (0.10f));
+        g.fillRect (geom.stepStart + geom.playhead * geom.stepW, content.getY(),
+                    geom.stepW, geom.rowH * (int) state.channels.size());
+    }
+
+    g.setFont (DawnTheme::font (11.5f));
+
+    for (int i = 0; i < (int) state.channels.size(); ++i)
+    {
+        auto& ch = state.channels[(size_t) i];
+        auto row = juce::Rectangle<int> (content.getX(), geom.rowsY + i * geom.rowH,
+                                         content.getWidth(), geom.rowH);
+
+        if (i == state.selectedChannel)
         {
-            const auto& items = owner.getChannels();
-            if (! juce::isPositiveAndBelow(rowNumber, items.size()))
-                return;
-
-            g.fillAll(rowIsSelected ? juce::Colour(0xff3a7bd5)
-                                    : juce::Colour(0xff202226));
-            g.setColour(juce::Colours::white);
-            g.setFont(14.0f);
-            g.drawText(items[rowNumber], 12, 0, width - 12, height,
-                       juce::Justification::centredLeft);
+            g.setColour (DawnTheme::panel3.withAlpha (0.7f));
+            g.fillRect (row);
+            g.setColour (ch.colour);
+            g.fillRect (row.getX(), row.getY(), 2, row.getHeight());
         }
 
-    private:
-        ChannelRack& owner;
-    };
+        // LED + colour stripe
+        auto led = juce::Rectangle<float> ((float) row.getX() + 8.0f,
+                                           (float) row.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setColour (ch.muted ? DawnTheme::textDim.withAlpha (0.4f) : ch.colour);
+        g.fillEllipse (led);
+
+        // name
+        g.setColour (ch.muted ? DawnTheme::textDim : DawnTheme::text);
+        auto nameArea = row.withTrimmedLeft (22).withWidth (geom.controlW - 70);
+        g.drawText (ch.name, nameArea.withHeight (row.getHeight()), juce::Justification::centredLeft);
+
+        // M / S buttons
+        auto btnY = row.getCentreY() - 7;
+        auto mRect = juce::Rectangle<int> (row.getX() + geom.controlW - 44, btnY, 16, 14);
+        auto sRect = juce::Rectangle<int> (row.getX() + geom.controlW - 24, btnY, 16, 14);
+        auto drawBtn = [&] (juce::Rectangle<int> r, bool on, const char* lab)
+        {
+            g.setColour (on ? DawnTheme::red : juce::Colour (0xff2a2d31));
+            g.fillRoundedRectangle (r.toFloat(), 2.0f);
+            g.setColour (on ? juce::Colours::black : DawnTheme::textDim);
+            g.setFont (DawnTheme::font (9.0f, true));
+            g.drawText (lab, r, juce::Justification::centred);
+        };
+        drawBtn (mRect, ch.muted, "M");
+        drawBtn (sRect, ch.solo, "S");
+
+        // steps
+        for (int s = 0; s < 16; ++s)
+        {
+            auto cell = juce::Rectangle<int> (geom.stepStart + s * geom.stepW,
+                                              row.getY() + 4, geom.stepW - 2, row.getHeight() - 8)
+                          .toFloat();
+            const bool on = ch.steps[(size_t) s];
+            juce::Colour base = (s % 4 == 0) ? juce::Colour (0xff2f333a) : juce::Colour (0xff25282d);
+            if (on) base = ch.colour;
+            g.setColour (base);
+            g.fillRoundedRectangle (cell, 2.5f);
+            if (on)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.25f));
+                g.drawRoundedRectangle (cell.reduced (1.0f), 2.5f, 1.0f);
+            }
+        }
+    }
 }
 
-ChannelRack::ChannelRack(AudioEngine& engineToUse) : engine(engineToUse)
+void ChannelRack::resizedBody (juce::Rectangle<int>) {}
+
+void ChannelRack::mouseDown (const juce::MouseEvent& e)
 {
-    title.setText("Channel Rack", juce::dontSendNotification);
-    title.setFont(juce::FontOptions(16.0f, juce::Font::bold));
-    title.setColour(juce::Label::textColourId, juce::Colours::white);
-    addAndMakeVisible(title);
+    auto geom = computeGeom();
+    auto p = e.getPosition();
 
-    model = std::make_unique<ChannelListModel>(*this);
-    list.setModel(model.get());
-    list.setRowHeight(30);
-    list.setColour(juce::ListBox::backgroundColourId, juce::Colour(0xff16181c));
-    list.setColour(juce::ListBox::outlineColourId, juce::Colour(0xff33373d));
-    addAndMakeVisible(list);
+    if (! geom.content.contains (p) && p.y < geom.rowsY)
+        return;
 
-    addSynth.onClick = [this]
+    const int idx = (p.y - geom.rowsY) / geom.rowH;
+    if (idx < 0 || idx >= (int) state.channels.size())
+        return;
+
+    auto row = juce::Rectangle<int> (geom.content.getX(), geom.rowsY + idx * geom.rowH,
+                                     geom.content.getWidth(), geom.rowH);
+    if (! row.contains (p))
+        return;
+
+    // M / S
+    auto mRect = juce::Rectangle<int> (row.getX() + geom.controlW - 44, row.getCentreY() - 7, 16, 14);
+    auto sRect = juce::Rectangle<int> (row.getX() + geom.controlW - 24, row.getCentreY() - 7, 16, 14);
+    if (mRect.contains (p)) { state.toggleMute (idx); return; }
+    if (sRect.contains (p)) { state.toggleSolo (idx); return; }
+
+    if (p.x >= geom.stepStart)
     {
-        engine.unloadPlugin();
-        refreshFromEngine();
-    };
-    addAndMakeVisible(addSynth);
-
-    loadVst.onClick = [this] { choosePlugin(); };
-    addAndMakeVisible(loadVst);
-}
-
-ChannelRack::~ChannelRack() = default;
-
-void ChannelRack::paint(juce::Graphics& g)
-{
-    g.fillAll(juce::Colour(0xff111316));
-}
-
-void ChannelRack::resized()
-{
-    auto area = getLocalBounds().reduced(8);
-    title.setBounds(area.removeFromTop(28));
-    area.removeFromTop(6);
-
-    auto buttons = area.removeFromBottom(34);
-    addSynth.setBounds(buttons.removeFromLeft(buttons.getWidth() / 2).reduced(2));
-    loadVst.setBounds(buttons.reduced(2));
-
-    list.setBounds(area);
-}
-
-void ChannelRack::refreshFromEngine()
-{
-    channels.clearQuick();
-    const auto loaded = engine.getLoadedPluginName();
-    channels.add(loaded.isNotEmpty() ? loaded : juce::String("Built-in Synth"));
-    list.updateContent();
-    list.selectRow(0, true, true);
-    repaint();
-}
-
-void ChannelRack::choosePlugin()
-{
-    chooser = std::make_unique<juce::FileChooser>(
-        "Load a VST3 plugin",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.vst3");
-
-    auto chooserFlags = juce::FileBrowserComponent::openMode
-                      | juce::FileBrowserComponent::canSelectFiles;
-
-    chooser->launchAsync(chooserFlags, [this](const juce::FileChooser& fc)
-    {
-        const auto file = fc.getResult();
-        if (file == juce::File())
+        const int s = (p.x - geom.stepStart) / geom.stepW;
+        if (s >= 0 && s < 16)
+        {
+            state.selectChannel (idx);
+            state.toggleStep (idx, s);
             return;
+        }
+    }
 
-        juce::String errorMessage;
-        if (engine.loadPlugin(file, errorMessage))
-        {
-            refreshFromEngine();
-        }
-        else
-        {
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
-                "Plugin failed to load",
-                errorMessage);
-        }
-    });
+    state.selectChannel (idx);
 }

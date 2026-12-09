@@ -1,65 +1,123 @@
 #include "Mixer.h"
-#include "AudioEngine.h"
 
-Mixer::Mixer(AudioEngine& engineToUse) : engine(engineToUse)
+Mixer::Mixer (StudioState& s)
+    : DawnPanel ("Mixer", "Inserts + master"), state (s)
 {
-    title.setText("Mixer", juce::dontSendNotification);
-    title.setFont(juce::FontOptions(16.0f, juce::Font::bold));
-    title.setColour(juce::Label::textColourId, juce::Colours::white);
-    addAndMakeVisible(title);
+    showHeaderButtons (true, false);
+    showCloseButton (true);
 
-    auto setupFader = [](juce::Slider& s)
+    for (int i = 0; i < (int) state.channels.size(); ++i)
     {
-        s.setSliderStyle(juce::Slider::LinearVertical);
-        s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-        s.setRange(0.0, 1.0, 0.001);
-        s.setColour(juce::Slider::thumbColourId, juce::Colour(0xff3a7bd5));
-        s.setColour(juce::Slider::trackColourId, juce::Colour(0xff2a2e34));
-        s.setColour(juce::Slider::backgroundColourId, juce::Colour(0xff1a1d21));
-    };
+        auto f = std::make_unique<juce::Slider> (juce::Slider::LinearVertical,
+                                                 juce::Slider::NoTextBox);
+        f->setRange (0.0, 100.0, 1.0);
+        f->setValue (state.channels[(size_t) i].volume, juce::dontSendNotification);
+        f->onValueChange = [this, i]
+        {
+            state.channels[(size_t) i].volume = (int) faders[(size_t) i]->getValue();
+            state.notify();
+        };
+        addAndMakeVisible (*f);
+        faders.push_back (std::move (f));
+    }
 
-    setupFader(channelFader);
-    channelFader.setValue(0.8, juce::dontSendNotification);
-    addAndMakeVisible(channelFader);
-
-    setupFader(masterFader);
-    masterFader.setValue(engine.getMasterGain(), juce::dontSendNotification);
+    masterFader.setSliderStyle (juce::Slider::LinearVertical);
+    masterFader.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    masterFader.setRange (0.0, 100.0, 1.0);
+    masterFader.setValue (state.masterVolume * 100.0, juce::dontSendNotification);
     masterFader.onValueChange = [this]
     {
-        engine.setMasterGain((float) masterFader.getValue());
+        state.masterVolume = (float) (masterFader.getValue() / 100.0);
+        state.notify();
     };
-    addAndMakeVisible(masterFader);
+    addAndMakeVisible (masterFader);
 
-    channelLabel.setText("CH 1", juce::dontSendNotification);
-    channelLabel.setJustificationType(juce::Justification::centred);
-    channelLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible(channelLabel);
-
-    masterLabel.setText("MASTER", juce::dontSendNotification);
-    masterLabel.setJustificationType(juce::Justification::centred);
-    masterLabel.setColour(juce::Label::textColourId, juce::Colours::white);
-    addAndMakeVisible(masterLabel);
+    state.addChangeListener (this);
 }
 
-void Mixer::paint(juce::Graphics& g)
+Mixer::~Mixer()
 {
-    g.fillAll(juce::Colour(0xff111316));
+    state.removeChangeListener (this);
 }
 
-void Mixer::resized()
+int Mixer::stripWidth() const
 {
-    auto area = getLocalBounds().reduced(8);
-    title.setBounds(area.removeFromTop(28));
-    area.removeFromTop(6);
+    auto a = getLocalBounds().withTrimmedTop (30).reduced (6);
+    const int n = (int) state.channels.size() + 1;
+    return juce::jmax (24, a.getWidth() / juce::jmax (1, n));
+}
 
-    auto strips = area.reduced(4);
-    auto stripWidth = strips.getWidth() / 2;
+void Mixer::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    for (int i = 0; i < (int) faders.size(); ++i)
+        faders[(size_t) i]->setValue (state.channels[(size_t) i].volume, juce::dontSendNotification);
 
-    auto channel = strips.removeFromLeft(stripWidth).reduced(6);
-    channelLabel.setBounds(channel.removeFromBottom(22));
-    channelFader.setBounds(channel);
+    masterFader.setValue (state.masterVolume * 100.0, juce::dontSendNotification);
+    repaint();
+}
 
-    auto master = strips.reduced(6);
-    masterLabel.setBounds(master.removeFromBottom(22));
-    masterFader.setBounds(master);
+void Mixer::resizedBody (juce::Rectangle<int> area)
+{
+    if (area.isEmpty())
+    {
+        for (auto& f : faders) f->setVisible (false);
+        masterFader.setVisible (false);
+        return;
+    }
+
+    for (auto& f : faders) f->setVisible (true);
+    masterFader.setVisible (true);
+
+    const int sw = juce::jmax (24, area.getWidth() / (int) (faders.size() + 1));
+    int x = area.getX();
+
+    for (auto& f : faders)
+    {
+        auto col = juce::Rectangle<int> (x, area.getY(), sw, area.getHeight());
+        f->setBounds (col.withSizeKeepingCentre (18, area.getHeight() - 40)
+                         .translated (0, 8));
+        x += sw;
+    }
+
+    // master
+    auto col = juce::Rectangle<int> (area.getRight() - sw, area.getY(), sw, area.getHeight());
+    masterFader.setBounds (col.withSizeKeepingCentre (18, area.getHeight() - 40).translated (0, 8));
+}
+
+void Mixer::paintBody (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    const int sw = juce::jmax (24, area.getWidth() / (int) (faders.size() + 1));
+    int x = area.getX();
+
+    auto drawStrip = [&] (int idx, const juce::String& name, juce::Colour col, int value, bool master)
+    {
+        auto col0 = juce::Rectangle<int> (x, area.getY(), sw, area.getHeight());
+        g.setColour (master ? juce::Colour (0xff2a2d31) : DawnTheme::panelLow);
+        g.fillRoundedRectangle (col0.reduced (1).toFloat(), 3.0f);
+
+        if (master)
+        {
+            g.setColour (DawnTheme::accent);
+            g.fillRect (col0.getX() + 2, col0.getY() + 2, col0.getWidth() - 4, 2);
+        }
+
+        g.setColour (col);
+        g.setFont (DawnTheme::font (10.0f, true));
+        g.drawText (name, col0.removeFromTop (18).withTrimmedTop (4),
+                    juce::Justification::centredTop, true);
+
+        g.setColour (DawnTheme::textDim);
+        g.setFont (DawnTheme::font (9.0f));
+        g.drawText (juce::String (value), col0.removeFromBottom (16),
+                    juce::Justification::centred);
+        x += sw;
+    };
+
+    for (int i = 0; i < (int) faders.size(); ++i)
+    {
+        auto& ch = state.channels[(size_t) i];
+        drawStrip (i, ch.name, ch.colour, ch.volume, false);
+    }
+    drawStrip ((int) faders.size(), "Master", DawnTheme::accent,
+               (int) (state.masterVolume * 100.0f), true);
 }

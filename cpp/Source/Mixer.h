@@ -1,25 +1,30 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <vector>
+#include "Theme.h"
+#include "DawnPanel.h"
+#include "StudioState.h"
 
-class AudioEngine;
-
-/** Right-hand mixer: channel strips and a master fader. */
-class Mixer : public juce::Component
+/** Right-hand mixer: one fader per channel plus master. */
+class Mixer : public DawnPanel,
+              private juce::ChangeListener
 {
 public:
-    explicit Mixer(AudioEngine& engineToUse);
+    explicit Mixer (StudioState& s);
+    ~Mixer() override;
 
-    void paint(juce::Graphics& g) override;
-    void resized() override;
+protected:
+    void paintBody (juce::Graphics& g, juce::Rectangle<int> area) override;
+    void resizedBody (juce::Rectangle<int> area) override;
 
 private:
-    AudioEngine& engine;
-    juce::Label title;
-    juce::Slider masterFader;
-    juce::Slider channelFader;
-    juce::Label masterLabel;
-    juce::Label channelLabel;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    int stripWidth() const;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Mixer)
+    StudioState& state;
+    std::vector<std::unique_ptr<juce::Slider>> faders;
+    juce::Slider masterFader;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Mixer)
 };

@@ -1,35 +1,42 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Theme.h"
+#include "DawnPanel.h"
+#include "StudioState.h"
 
-class AudioEngine;
-
-/** Left-hand channel rack: lists instruments and loads VST3 plugins. */
-class ChannelRack : public juce::Component
+/** Channel rack: per-channel rows with mute/solo and a 16-step sequencer. */
+class ChannelRack : public DawnPanel,
+                    private juce::ChangeListener,
+                    private juce::Timer
 {
 public:
-    explicit ChannelRack(AudioEngine& engineToUse);
+    explicit ChannelRack (StudioState& s);
     ~ChannelRack() override;
 
-    void paint(juce::Graphics& g) override;
-    void resized() override;
+    void mouseDown (const juce::MouseEvent& e) override;
 
-    const juce::StringArray& getChannels() const noexcept { return channels; }
-
-    /** Rebuild the list from the engine's current state. */
-    void refreshFromEngine();
+protected:
+    void paintBody (juce::Graphics& g, juce::Rectangle<int> area) override;
+    void resizedBody (juce::Rectangle<int> area) override;
 
 private:
-    void choosePlugin();
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint(); }
+    void timerCallback() override;
 
-    AudioEngine& engine;
-    juce::Label title;
-    juce::ListBox list;
-    juce::TextButton addSynth { "+ Synth" };
-    juce::TextButton loadVst { "Load VST3..." };
-    juce::StringArray channels { "Built-in Synth" };
-    std::unique_ptr<juce::ListBoxModel> model;
-    std::unique_ptr<juce::FileChooser> chooser;
+    struct Geom
+    {
+        juce::Rectangle<int> content;
+        int rowH = 30;
+        int controlW = 150;
+        int stepW = 20;
+        int stepStart = 0;
+        int rowsY = 0;
+        int playhead = -1;
+    };
+    Geom computeGeom() const;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChannelRack)
+    StudioState& state;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChannelRack)
 };

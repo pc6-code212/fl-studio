@@ -40,6 +40,10 @@ target_sources(DawnDAW PRIVATE
     Source/Mixer.cpp
 )
 
+if(MSVC)
+    target_compile_options(DawnDAW PRIVATE /utf-8)
+endif()
+
 target_compile_definitions(DawnDAW PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

@@ -1,5 +1,6 @@
 #include <JuceHeader.h>
 #include "MainComponent.h"
+#include "Theme.h"
 
 class DawnApplication : public juce::JUCEApplication
 {
@@ -10,8 +11,7 @@ public:
 
     void initialise(const juce::String&) override
     {
-        lookAndFeel = std::make_unique<juce::LookAndFeel_V4>(
-            juce::LookAndFeel_V4::getDarkColourScheme());
+        lookAndFeel = std::make_unique<DawnLookAndFeel>();
         juce::LookAndFeel::setDefaultLookAndFeel(lookAndFeel.get());
 
         mainWindow = std::make_unique<MainWindow>(getApplicationName());
@@ -29,7 +29,7 @@ public:
     {
     public:
         explicit MainWindow(juce::String name)
-            : DocumentWindow(name, juce::Colour(0xff0b0c0e),
+            : DocumentWindow(name, DawnTheme::bg,
                              DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar(true);
