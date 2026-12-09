@@ -1,7 +1,8 @@
 #include "ChannelRack.h"
+#include "AudioEngine.h"
 
-ChannelRack::ChannelRack (StudioState& s)
-    : DawnPanel ("Channel Rack", "Pattern 1"), state (s)
+ChannelRack::ChannelRack (StudioState& s, AudioEngine& engineToUse)
+    : DawnPanel ("Channel Rack", "Pattern 1"), state (s), engine (engineToUse)
 {
     showHeaderButtons (true, false);
     showCloseButton (true);
@@ -162,10 +163,26 @@ void ChannelRack::mouseDown (const juce::MouseEvent& e)
         if (s >= 0 && s < 16)
         {
             state.selectChannel (idx);
+            const bool turningOn = ! state.channels[(size_t) idx].steps[(size_t) s];
             state.toggleStep (idx, s);
+            if (turningOn && ! state.channels[(size_t) idx].muted)
+                previewNote (60);
             return;
         }
     }
 
     state.selectChannel (idx);
+}
+
+void ChannelRack::previewNote (int midiNote)
+{
+    auto& ks = engine.getKeyboardState();
+    ks.noteOn (1, midiNote, 0.8f);
+
+    juce::Component::SafePointer<ChannelRack> safe (this);
+    juce::Timer::callAfterDelay (160, [safe, midiNote]() mutable
+    {
+        if (safe != nullptr)
+            safe->engine.getKeyboardState().noteOff (1, midiNote, 0.0f);
+    });
 }

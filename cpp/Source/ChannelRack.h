@@ -5,13 +5,15 @@
 #include "DawnPanel.h"
 #include "StudioState.h"
 
+class AudioEngine;
+
 /** Channel rack: per-channel rows with mute/solo and a 16-step sequencer. */
 class ChannelRack : public DawnPanel,
                     private juce::ChangeListener,
                     private juce::Timer
 {
 public:
-    explicit ChannelRack (StudioState& s);
+    ChannelRack (StudioState& s, AudioEngine& engineToUse);
     ~ChannelRack() override;
 
     void mouseDown (const juce::MouseEvent& e) override;
@@ -35,8 +37,10 @@ private:
         int playhead = -1;
     };
     Geom computeGeom() const;
+    void previewNote (int midiNote);
 
     StudioState& state;
+    AudioEngine& engine;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChannelRack)
 };

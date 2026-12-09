@@ -35,6 +35,7 @@ target_sources(DawnDAW PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/AudioEngine.cpp
+    Source/BrowserPanel.cpp
     Source/ChannelRack.cpp
     Source/PianoRoll.cpp
     Source/Mixer.cpp

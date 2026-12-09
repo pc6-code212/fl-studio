@@ -1,5 +1,0 @@
-# Native app dependencies (installed in native/venv313).
-dawdreamer
-numpy
-PySide6-Essentials
-sounddevice

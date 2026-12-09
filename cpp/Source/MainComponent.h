@@ -41,6 +41,7 @@ private:
     };
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void pushSequenceToEngine();
     void togglePopout (int index);
     void openPopout (int index);
     void closePopout (int index);
@@ -53,8 +54,8 @@ private:
     TitleBar titleBar;
     StudioToolbar toolbar { state };
     StatusBar statusBar;
-    BrowserPanel browser;
-    ChannelRack rack { state };
+    BrowserPanel browser { engine };
+    ChannelRack rack { state, engine };
     PianoRoll piano { state, engine };
     PlaylistPanel playlist { state };
     Mixer mixer { state };

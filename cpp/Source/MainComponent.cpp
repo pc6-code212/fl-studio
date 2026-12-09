@@ -1,5 +1,7 @@
 #include "MainComponent.h"
 #include "PanelWindow.h"
+#include <algorithm>
+#include <memory>
 
 MainComponent::MainComponent()
 {
@@ -20,6 +22,8 @@ MainComponent::MainComponent()
 
     state.addChangeListener (this);
     engine.setMasterGain (state.masterVolume);
+    engine.setTempo ((double) state.bpm);
+    pushSequenceToEngine();
 
     if (juce::SystemStats::getEnvironmentVariable ("DAWN_NO_AUDIO", {}).isEmpty())
     {
@@ -95,9 +99,34 @@ void MainComponent::releaseResources()
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     engine.setMasterGain (state.masterVolume);
+    engine.setTempo ((double) state.bpm);
+    engine.setPlaying (state.playing);
+    pushSequenceToEngine();
+
     statusBar.tempo = juce::String ((double) state.bpm, 2) + " BPM";
     resized();
     repaint();
+}
+
+void MainComponent::pushSequenceToEngine()
+{
+    auto seq = std::make_shared<PatternSequence>();
+    seq->totalSteps = StudioState::patternSteps;
+
+    const bool anySolo = std::any_of (state.channels.begin(), state.channels.end(),
+                                      [] (const RackChannel& c) { return c.solo; });
+
+    for (const auto& ch : state.channels)
+    {
+        if (ch.muted || (anySolo && ! ch.solo))
+            continue;
+
+        const float vel = 0.85f * juce::jlimit (0.0f, 1.0f, (float) ch.volume / 100.0f);
+        for (const auto& n : ch.notes)
+            seq->notes.push_back (SequenceNote { n.note, n.start, n.length, vel });
+    }
+
+    engine.setSequence (seq);
 }
 
 void MainComponent::paint (juce::Graphics& g)
